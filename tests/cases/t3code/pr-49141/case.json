@@ -1,0 +1,25 @@
+{
+  "repository": "pingdotgg/t3code",
+  "number": 49141,
+  "url": "https://github.com/pingdotgg/t3code/pull/49141",
+  "title": "feat(mobile-nitro): trial port of the mobile app to React Nitro",
+  "headSha": "daf4e5c18640127593f75faface316c162ffd5a1",
+  "mergeBaseSha": "2d5730fe152755ac0e52187bf9a53e77e1f832ee",
+  "additions": 265406,
+  "deletions": 104689,
+  "state": "merged",
+  "changedFiles": 1178,
+  "review": "review.html",
+  "pseudocode": "pseudocode.json",
+  "expectedDiffSource": "git",
+  "githubPerFileTotals": {
+    "additions": 247529,
+    "deletions": 104462,
+    "filesWithZeroCountsDespiteTextChanges": 52
+  },
+  "coverage": [
+    "Use a matching t3code checkout when GitHub refuses the diff for having more than 300 files.",
+    "Keep the review readable when the 11 translation catalogs under apps/mobile carry over half of the 370,095 changed lines and the new apps/mobile-nitro app adds 968 files.",
+    "Separate the new Nitro host layers, screens and native modules from the changes to shared packages (packages/client-runtime, packages/shared) and the nitro-ui patches."
+  ]
+}
