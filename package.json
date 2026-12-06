@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "description": "Build and verify single-file interactive GitHub pull request reviews.",
+  "scripts": {
+    "cases": "bash tests/run-cases.sh"
+  },
   "dependencies": {
     "elkjs": "0.12.1",
     "playwright-core": "1.65.1"

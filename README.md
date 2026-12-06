@@ -24,3 +24,7 @@ $pr-interactive-review https://github.com/owner/repo/pull/123
 From a checkout whose `origin` points to the PR repository, you can pass just the PR number. The default output is `~/pr-reviews/<owner>/<repo>/pr-<number>/review.html`. Open the file in your browser.
 
 See [SKILL.md](SKILL.md) for the review workflow.
+
+## Test
+
+`node tests/selftest.mjs` builds synthetic reviews and checks them in Chrome. `npm run cases` has Claude Opus rerun the skill on each saved PR under `tests/cases/` (or only the cases you name, as in `npm run cases -- t3code/pr-49354`), then checks each new page against its `case.json` and rewrites the case's `pseudocode.json`. [tests/run-cases.sh](tests/run-cases.sh) lists its settings.
