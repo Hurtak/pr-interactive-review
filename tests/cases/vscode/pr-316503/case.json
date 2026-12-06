@@ -1,0 +1,19 @@
+{
+  "repository": "microsoft/vscode",
+  "number": 316503,
+  "url": "https://github.com/microsoft/vscode/pull/316503",
+  "title": "Rework custom editor diff/merge contribution points",
+  "headSha": "621b650519f55c3b59108373d641e341247f93e1",
+  "mergeBaseSha": "d503bd0e26a9fc35bf7fcd0be07dea0e02c8f94c",
+  "additions": 176,
+  "deletions": 98,
+  "state": "merged",
+  "changedFiles": 9,
+  "review": "review.html",
+  "pseudocode": "pseudocode.json",
+  "expectedDiffSource": "github",
+  "coverage": [
+    "Trace the extension contribution schema through custom editor matching, conflict resolution, and tests.",
+    "Show the before and after shape of the editor, diff, and merge priorities."
+  ]
+}
