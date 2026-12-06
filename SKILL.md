@@ -61,9 +61,9 @@ Write a generator `W/graph.mjs` that writes `W/graph.json`. It starts from the s
 - `prMeta` fills the graph's `pr` object.
 
 From the skeleton:
-- **Keep as generated:** ids, statuses, line counts and file parents.
+- **Keep as generated:** file ids, statuses and line counts.
 - **Rewrite:** area and module labels, area kinds, the summaries of files that matter, and the concept descriptions.
-- **Use as given:** the proposed module grouping; regroup only where one directory mixes unrelated changes.
+- **Use as given:** the proposed areas and modules (each file's parent); regroup only where one directory mixes unrelated changes.
 - **Choose symbols** from the candidates, strongest first, unless reading the code shows a better one.
 
 Add context nodes, edges (each with evidence), concepts and highlights (each with evidence).
@@ -74,7 +74,7 @@ Write the pseudocode for the Pseudocode view (the schema's Pseudocode section): 
 - State as fact only what the cited code shows. Mark the rest `inferred`, saying what it depends on, or leave it out.
 - Name env vars and secrets; leave their values out.
 
-When the PR repeats one edit across many files, as a refactor, rename or migration does, add `patterns`, and `migration` when it replaces a tool (the schema's Change analysis section). They give the page its Patterns and Migration modes and the Map's Stack repeats. List specific patterns before general ones: a line counts under the first pattern that matches it.
+When the PR repeats one edit across many files, as a refactor, rename or migration does, add `patterns`, and `migration` when it replaces a tool (the schema's Change analysis section). They give the page its Patterns and Migration modes and the Map's Stack repeats. List specific patterns before general ones: a line counts under the first pattern whose `match` rule matches it, and a pattern's `files` claim the rest of those files' changed lines.
 
 ## 5. Validate and build
 
@@ -86,13 +86,13 @@ node SKILL/scripts/build.mjs W/graph.json <output.html> --work W
 The validator checks:
 - the schema
 - the `pr` fields against GitHub
-- every changed file against GitHub: present once, at level 2, with GitHub's status and line counts
-- every code excerpt against the diff
+- every changed file against GitHub: present once, at level 2, with GitHub's status and line counts (the diff's, where GitHub lists +0 −0)
+- every code excerpt against the diff: each range consecutive lines of one hunk, with its hunk's `@@` header when the same text is in more than one
 - every evidence line against the code at its commit
 - every string, for anything that looks like a credential
 - `patterns` and `migration`, when present: unique ids, compiling regexes, files the PR changes
 
-The build runs the same checks and refuses on any error. It then analyses the diff and prints one line: one-off lines, lines per pattern, auto-detected repeats, stacks and, with `migration`, tool swaps and files still on old tools. A pattern that matches nothing is a warning to fix. Done when there are 0 errors and 0 warnings, or each remaining warning has a reason you will report.
+The build runs the same checks and refuses on any error. It then analyses the diff and prints one line: one-off lines, lines per pattern, auto-detected repeats, stacks and, with `migration`, tool swaps and files still on old tools. A pattern that matches nothing is a warning to fix. On a PR whose diff is larger than the page holds, the build warns which file diffs it cut; report that one. Done when there are 0 errors and 0 warnings, or each remaining warning has a reason you will report.
 
 ## 6. Check the page
 

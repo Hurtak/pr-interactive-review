@@ -77,9 +77,12 @@ function headerPaths(rest) {
   return [rest.slice(0, cut), rest.slice(cut + 1)];
 }
 const strip = (p) => (p === "/dev/null" ? null : p.replace(/^[ab]\//, ""));
+// git ends a "---"/"+++" path that contains a space with a tab, so the path's end is unambiguous.
+const filePath = (rest) => strip(unquote(rest.replace(/\t$/, "")));
 
 /** Per changed file: { path, oldPath, binary, lines } where lines start at the first hunk header. Keyed by the
- *  new path, or by the old path for deleted files. Handles quoted paths, renames, binaries and CRLF. */
+ *  new path, or by the old path for deleted files. Handles quoted paths, paths with spaces, renames, binaries and
+ *  CRLF. Leaves out git's "\ No newline at end of file" markers: they are not lines of the file. */
 export function parseDiff(diff) {
   const files = new Map();
   let cur = null;
@@ -97,13 +100,13 @@ export function parseDiff(diff) {
     if (!cur.inHunks) {
       if (line.startsWith("rename from ")) cur.oldPath = unquote(line.slice(12));
       else if (line.startsWith("rename to ")) cur.path = unquote(line.slice(10));
-      else if (line.startsWith("--- ")) cur.oldPath = strip(unquote(line.slice(4))) ?? cur.oldPath;
-      else if (line.startsWith("+++ ")) cur.path = strip(unquote(line.slice(4)));
+      else if (line.startsWith("--- ")) cur.oldPath = filePath(line.slice(4)) ?? cur.oldPath;
+      else if (line.startsWith("+++ ")) cur.path = filePath(line.slice(4));
       else if (line.startsWith("deleted file mode")) cur.path = null;
       else if (line.startsWith("Binary files ")) cur.binary = true;
       else if (line.startsWith("@@")) cur.inHunks = true;
     }
-    if (cur.inHunks) cur.lines.push(line);
+    if (cur.inHunks && !line.startsWith("\\")) cur.lines.push(line);
   }
   close();
   for (const f of files.values()) {
@@ -117,6 +120,23 @@ const parsedDiff = (diff) => {
   if (!parsed.has(diff)) parsed.set(diff, parseDiff(diff));
   return parsed.get(diff);
 };
+
+/** pr.files with line counts the diff confirms. On very large PRs GitHub's file list reports +0 −0 for some text
+ *  files that do change; those take their counts from the diff and are marked `countedFromDiff`. */
+export function countedFiles(pr, diff) {
+  const files = parsedDiff(diff);
+  return pr.files.map((f) => {
+    if (f.additions || f.deletions || f.countedFromDiff) return f;
+    const d = files.get(f.path) ?? (f.previousPath ? files.get(f.previousPath) : null);
+    let additions = 0;
+    let deletions = 0;
+    for (const l of d?.lines ?? []) {
+      if (l[0] === "+") additions++;
+      else if (l[0] === "-") deletions++;
+    }
+    return additions || deletions ? { ...f, additions, deletions, countedFromDiff: true } : f;
+  });
+}
 
 /** Verbatim excerpt (≤ max lines) around the first changed or context line of `path` containing `anchor`. */
 export function excerpt(diff, path, anchor, { before = 2, after = 12, max = 20 } = {}) {
@@ -190,8 +210,9 @@ export function symbolCandidates(lines) {
 
 function areaOf(path) {
   let m;
-  if ((m = path.match(/^src\/apps\/([^/]+)\//))) return { id: `svc:${m[1]}`, key: m[1], kind: "service", label: m[1], root: `src/apps/${m[1]}` };
-  if ((m = path.match(/^src\/libs\/([^/]+)\//))) return { id: `lib:${m[1]}`, key: m[1], kind: "library", label: m[1], root: `src/libs/${m[1]}` };
+  // Apps and services, and libraries and packages, each make an area of their own, as in most monorepos.
+  if ((m = path.match(/^((?:src\/)?(?:apps|services))\/([^/]+)\//))) return { id: `svc:${m[2]}`, key: m[2], kind: "service", label: m[2], root: `${m[1]}/${m[2]}` };
+  if ((m = path.match(/^((?:src\/)?(?:libs|packages))\/([^/]+)\//))) return { id: `lib:${m[2]}`, key: m[2], kind: "library", label: m[2], root: `${m[1]}/${m[2]}` };
   if ((m = path.match(/^src\/database\/(liquibase(?:-([^/]+))?)\//))) {
     const key = m[2] ?? "liquibase";
     return { id: `db:${key}`, key: `db-${key}`, kind: "database", label: `${key} database`, root: `src/database/${m[1]}` };
@@ -261,6 +282,7 @@ const linesText = (l) => [l.added ? `+${l.added}` : "", l.removed ? `−${l.remo
 
 export function buildSkeleton(pr, diff) {
   const files = parseDiff(diff);
+  pr = { ...pr, files: countedFiles(pr, diff) };
   const areas = new Map();
   const modules = new Map();
   const fileNodes = [];
@@ -297,7 +319,7 @@ export function buildSkeleton(pr, diff) {
       label: f.path.split("/").pop(),
       status,
       concepts,
-      summary: `${verb} (${linesText(lines)}).`,
+      summary: `${verb} (${linesText(lines)}${f.countedFromDiff ? ", counted from the diff: GitHub lists +0 −0" : ""}).`,
       path: f.path,
       ...(f.previousPath ? { previousPath: f.previousPath } : {}),
       ...(LANG[ext] ? { language: LANG[ext] } : {}),

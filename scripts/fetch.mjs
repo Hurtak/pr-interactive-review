@@ -9,6 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { countedFiles } from "./graph-kit.mjs";
 
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
@@ -98,7 +99,10 @@ for (let attempt = 1; attempt <= 3 && !snapshot; attempt++) {
 }
 if (!snapshot) throw new Error("the PR kept changing while fetching; try again later");
 
-const { pr, list, baseSha, diff, diffSource } = snapshot;
+const { pr, baseSha, diff, diffSource } = snapshot;
+// GitHub's file list reports +0 −0 for some text files of very large PRs; their counts come from the diff.
+const list = countedFiles({ files: snapshot.list }, diff);
+const recounted = list.filter((f) => f.countedFromDiff).length;
 const out = {
   repo,
   number: pr.number,
@@ -132,5 +136,6 @@ console.log(`#${out.number} ${out.title}`);
 console.log(`  ${out.state}${out.isDraft ? " (draft)" : ""} · head ${out.headSha.slice(0, 10)} · merge base ${baseSha.slice(0, 10)}`);
 console.log(`  ${list.length} files (${Object.entries(byStatus).map(([s, n]) => `${n} ${s}`).join(", ")}) · +${out.additions} −${out.deletions}`);
 console.log(`  diff from ${diffSource}: ${diff.split("\n").length} lines`);
+if (recounted) console.log(`  GitHub lists +0 −0 for ${recounted} file(s) the diff changes; their line counts come from the diff`);
 console.log(`  code is read from ${out.checkout ? `the checkout at ${out.checkout}` : "GitHub's API (no local checkout with both commits)"}`);
 console.log(`  wrote ${join(W, "pr.json")} and ${join(W, "pr.diff")}`);

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 const out = process.argv[2];
 const pr = (o = {}) => ({ number: 1, title: "t", url: "https://github.com/example/widgets/pull/1", author: "a", mergedAt: null, baseRef: "main", additions: 0, deletions: 0, changedFiles: 0, summary: "s", ...o });
 const N = (id, parent, level, kind, label, status = "modified", concepts = ["backend"], extra = {}) => ({ id, parent, level, kind, label, status, concepts, summary: `summary of ${label}`, ...extra });
@@ -107,3 +107,119 @@ save("emptyconcept", { pr: pr(), concepts: [C("ui"), C("backend"), C("database")
 // 8. only level 0
 save("flat", { pr: pr(), concepts: [C("backend")], nodes: ["a", "b", "c"].map((x) => N(`svc:${x}`, null, 0, "service", `S ${x}`)), edges: [{ from: "svc:a", to: "svc:b", kind: "http", status: "added", concepts: ["backend"] }],
   highlights: [{ title: "h1", description: "d", nodeIds: ["svc:a"] }, { title: "h2", description: "d", nodeIds: ["svc:b"] }] });
+
+// 9. code: a graph with a diff (code.work/pr.json and pr.diff), so the page has a change analysis and Pseudocode shows
+//    real code: imports without semicolons spread over lines (they fold), a "\\ No newline" marker inside a hunk, an
+//    excerpt whose text is in two hunks (its "@@" header picks the second), a path with spaces (git ends its --- and
+//    +++ lines with a tab), an added Python file (its head folds), a Markdown file (its "#" title is text, not a
+//    comment), a lockfile with a symbol excerpt (generated: no code) and a change outside the file's symbols.
+{
+  const diff = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,5 +1,9 @@",
+    '-import { a } from "./a"',
+    '+import { a, b } from "./a"',
+    "+import {",
+    "+  c,",
+    "+  d,",
+    '+} from "./c"',
+    " ",
+    " export function handle() {",
+    "-  return 1;",
+    "+  return a + b + c + d;",
+    " }",
+    "@@ -20,4 +24,5 @@ function tail() {",
+    " function tail() {",
+    "   return 2;",
+    " }",
+    "-const LIMIT = 10",
+    "\\ No newline at end of file",
+    "+const LIMIT = 20",
+    "+export { LIMIT }",
+    "diff --git a/src/dup.ts b/src/dup.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/dup.ts",
+    "+++ b/src/dup.ts",
+    "@@ -1,3 +1,3 @@ function one() {",
+    " function one() {",
+    "-  return value;",
+    "+  return value + 1;",
+    " }",
+    "@@ -40,3 +40,3 @@ function two() {",
+    " function two() {",
+    "-  return value;",
+    "+  return value + 1;",
+    " }",
+    "diff --git a/src/tool.py b/src/tool.py",
+    "new file mode 100644",
+    "index 0000000..3333333",
+    "--- /dev/null",
+    "+++ b/src/tool.py",
+    "@@ -0,0 +1,6 @@",
+    "+#!/usr/bin/env python3",
+    "+import os",
+    "+",
+    "+",
+    "+def main():",
+    "+    print(os.getcwd())",
+    "diff --git a/docs/my notes.md b/docs/my notes.md",
+    "new file mode 100644",
+    "index 0000000..4444444",
+    "--- /dev/null",
+    "+++ b/docs/my notes.md\t",
+    "@@ -0,0 +1,3 @@",
+    "+# Notes",
+    "+",
+    "+Some text.",
+    "diff --git a/package-lock.json b/package-lock.json",
+    "index 1111111..2222222 100644",
+    "--- a/package-lock.json",
+    "+++ b/package-lock.json",
+    "@@ -10,3 +10,3 @@",
+    '   "dependencies": {',
+    '-    "left-pad": "1.0.0"',
+    '+    "left-pad": "1.1.0"',
+    "   }",
+    "",
+  ].join("\n");
+  const files = [
+    { path: "src/app.ts", status: "modified", additions: 8, deletions: 3 },
+    { path: "src/dup.ts", status: "modified", additions: 2, deletions: 2 },
+    { path: "src/tool.py", status: "added", additions: 6, deletions: 0 },
+    { path: "docs/my notes.md", status: "added", additions: 0, deletions: 0 }, // GitHub sometimes lists +0 −0
+    { path: "package-lock.json", status: "modified", additions: 1, deletions: 1 },
+  ];
+  const sha = (c) => c.repeat(40);
+  const meta = { number: 1, url: "https://github.com/example/widgets/pull/1", headSha: sha("a"), baseSha: sha("b"), additions: 20, deletions: 6, changedFiles: files.length };
+  mkdirSync(`${out}/code.work`, { recursive: true });
+  writeFileSync(`${out}/code.work/pr.diff`, diff);
+  writeFileSync(`${out}/code.work/pr.json`, JSON.stringify({ repo: "example/widgets", ...meta, files, checkout: null, diffSource: "github" }));
+  const F = (id, parent, path, status, added, removed, concepts = ["backend"]) => N(id, parent, 2, "file", path.split("/").pop(), status, concepts, { path, lines: { added, removed } });
+  save("code", {
+    pr: pr({ ...meta, pseudocode: " on request\n-  return 1\n+  add the inputs" }),
+    concepts: [{ ...C("backend"), pseudocode: "+handle adds its inputs" }, C("docs")],
+    nodes: [
+      N("svc:app", null, 0, "service", "App"),
+      F("file:app", "svc:app", "src/app.ts", "modified", 8, 3),
+      N("sym:app#handle", "file:app", 3, "function", "handle()", "modified", ["backend"], { code: " export function handle() {\n-  return 1;\n+  return a + b + c + d;\n }" }),
+      N("sym:app#limit", "file:app", 3, "constant", "LIMIT", "modified", ["backend"], {
+        code: "@@ -20,4 +24,5 @@ function tail() {\n-const LIMIT = 10\n\\ No newline at end of file\n+const LIMIT = 20",
+      }),
+      F("file:dup", "svc:app", "src/dup.ts", "modified", 2, 2),
+      N("sym:dup#two", "file:dup", 3, "function", "two()", "modified", ["backend"], { code: "@@ -40,3 +40,3 @@ function two() {\n-  return value;\n+  return value + 1;" }),
+      F("file:tool", "svc:app", "src/tool.py", "added", 6, 0),
+      F("file:lock", "svc:app", "package-lock.json", "modified", 1, 1),
+      N("sym:lock#leftpad", "file:lock", 3, "constant", "left-pad", "modified", ["backend"], { code: '-    "left-pad": "1.0.0"\n+    "left-pad": "1.1.0"' }),
+      N("svc:docs", null, 0, "service", "Docs", "modified", ["docs"]),
+      F("file:notes", "svc:docs", "docs/my notes.md", "added", 3, 0, ["docs"]),
+    ],
+    edges: [{ from: "sym:app#handle", to: "sym:dup#two", kind: "calls", status: "added", concepts: ["backend"] }],
+    highlights: [
+      { title: "h1", description: "d", nodeIds: ["sym:app#handle"] },
+      { title: "h2", description: "d", nodeIds: ["file:notes"] },
+    ],
+  });
+}

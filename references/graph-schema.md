@@ -78,8 +78,8 @@ interface Node {
   path?: string; // repo path for files; unique among file nodes
   previousPath?: string; // renamed files: the path before the PR
   language?: string; // "ts", "tsx", "py", "php", "tf", "yaml", "sql", "md", ...
-  lines?: { added: number; removed: number }; // non-negative integers; required on changed file nodes (GitHub's counts)
-  code?: string; // symbols only, optional: ≤ 20 verbatim lines of this file's diff ("+"/"-"/" " prefixes; an "@@" line may separate two ranges)
+  lines?: { added: number; removed: number }; // non-negative integers; required on changed file nodes (GitHub's counts, or the diff's where GitHub lists +0 −0)
+  code?: string; // symbols only, optional: ≤ 20 verbatim lines of this file's diff ("+"/"-"/" " prefixes), each range consecutive lines of one hunk; an "@@" line may separate two ranges, and a range whose text is in more than one hunk starts with its hunk's "@@" header
   pseudocode?: string; // levels 0–2, changed boxes: this box's change as a pseudocode diff (see Pseudocode)
   evidence?: Evidence[]; // optional: where an unchanged context node lives in the code
 }
@@ -157,8 +157,8 @@ interface Highlight {
 
   | Path | Node |
   |---|---|
-  | `src/apps/<app>/` | `svc:<app>` |
-  | `src/libs/<lib>/`, `src/database/<lib>/` (except Liquibase) | `lib:<name>` |
+  | `apps/<app>/`, `services/<app>/` (also under `src/`) | `svc:<app>` |
+  | `libs/<lib>/`, `packages/<lib>/` (also under `src/`), `src/database/<lib>/` (except Liquibase) | `lib:<name>` |
   | `src/database/liquibase*/` | `db:<name>` |
   | `infra/<x>/` | `infra:<x>` |
   | `.github/` | `infra:github` |
@@ -169,7 +169,7 @@ interface Highlight {
 - **Default concepts**: `tests` on test files, `docs` on docs, `infra` on infra and CI files.
 - **`symbols`**: symbol candidates per file, from the diff's hunk headers and the declarations on changed lines, ranked by how many changed lines fall inside each.
 
-Keep its ids, statuses, line counts and file parents. Give level-0 and module nodes the labels and kinds people use, add context nodes, and regroup modules only where a directory mixes unrelated changes.
+Keep its file ids, statuses and line counts (counted from the diff for files GitHub lists as +0 −0, as it does in some very large PRs). Give level-0 and module nodes the labels and kinds people use, add context nodes, and regroup modules (moving files to other parents) only where a directory mixes unrelated changes.
 
 ## Levels and hierarchy
 
@@ -217,19 +217,21 @@ Large refactors and migrations repeat one edit across many files. The page then 
 
 Add `patterns` when the PR repeats an edit in several files (renames, API migrations, config moves, dependency swaps). Name each edit once:
 
-- `files` for edits that are whole files (a config added to or deleted from every package); compute the list from `pr.files` in the generator.
-- `match` for edits inside files. A line counts under the **first** pattern whose rule matches it, so list specific patterns before general ones (a `script` entry before "every script that mentions vite").
+- `files` for edits that are whole files (a config added to or deleted from every package); compute the list from `pr.files` in the generator. The pattern claims every changed line of those files that no `match` rule names.
+- `match` for edits inside files. A line counts under the **first** pattern whose rule matches it, so list specific patterns before general ones (a `script` entry before "every script that mentions vite"). Match rules come before `files`: a line a rule matches counts under that rule's pattern even in another pattern's file.
 - Pick the `verdict` for the reviewer: `mechanical` (skim), `check-once` (one shared cause, such as a catalog bump), `port` (deleted logic that must reappear elsewhere).
 
 Add `migration` when the PR replaces a tool or library. `leftovers.match` runs as `git grep -E` (POSIX extended, so no `\b`) over `leftovers.paths` pathspecs at the head commit; exclude vendored folders with `:(exclude)dir/**`.
 
 The validator checks that ids are unique, regexes compile and `files` are files the PR changes; the build warns about a pattern that matches nothing. Diff lines that look like a credential are hidden on the page, and lockfiles count as generated.
 
+The analysis tags and counts every changed line, but the page embeds at most 100,000 diff lines, 4,000 per file. Every file gets its first 120 lines; the rest goes first to files the graph names (with pseudocode, symbols or highlights), then other code, smaller files first, and data files such as catalogs, fixtures and snapshots last. The build warns when it cuts a file, and the page says how many changed lines a cut file leaves out and links to the file on GitHub.
+
 ## Pseudocode
 
-The Pseudocode view shows the PR as a diff of pseudocode, and its Detail slider zooms it: **PR** (one block for the whole PR) → **Concepts** → **Services** → **Modules** → **Files** → **Code**. A block is its lines and one label, nothing else: no label for the whole PR, the concept's or box's label above that, the path and first changed line for a file. At **Code** the page shows real code, numbered from the diff: each changed symbol's `code` excerpt, or the file's changed lines. Where a box has no pseudocode, the boxes inside it stand in, down to a file's code; a box with nothing inside it (an external package, a database) keeps its pseudocode at every deeper level. Generated files such as lockfiles show no code.
+The Pseudocode view shows the PR as a diff of pseudocode, and its Detail slider zooms it: **PR** (one block for the whole PR) → **Concepts** → **Services** → **Modules** → **Files** → **Code**. A block is its lines and one label, nothing else: no label for the whole PR, the concept's or box's label above that, the path and first changed line for a file. At **Code** the page shows real code, numbered from the diff: a file's changed lines, cut where its symbols begin and end, so each changed symbol's `code` excerpt shows under the symbol's label and the changes between symbols under the file's. Where a box has no pseudocode, the boxes inside it stand in, down to a file's code; a box with nothing inside it (an external package, a database) keeps its pseudocode at every deeper level. Pseudocode on an unchanged box is ignored. Generated files such as lockfiles show no code. A file's code folds its import changes when it has others, and an added or deleted file's head (license, comments, imports); each fold says how many changed lines it holds and opens the file's diff.
 
-Each line starts with `+` (behaviour the PR adds), `-` (behaviour it removes) or a space (context), as in a unified diff; indent with spaces after the marker.
+Each line starts with `+` (behaviour the PR adds), `-` (behaviour it removes) or a space (context), as in a unified diff; indent with spaces after the marker. A blank line is a single space, and tabs are not allowed.
 
 ```
  on prepare-rename request
@@ -244,7 +246,7 @@ Each line starts with `+` (behaviour the PR adds), `-` (behaviour it removes) or
 - A repeated mechanical edit is one representative `-`/`+` pair, not a line per file.
 - Put no commentary, explanations or file names as labels in the lines: the block shows nothing else, and its label says where it is. Paths that are code, such as an import specifier or a runtime path, stay.
 - Each level states the change at its own grain: the PR's block names the flows, a module's block its functions and their conditions. Do not repeat a coarser block line for line.
-- Length: `pr.pseudocode` 5–15 lines (at most 24) of at most 80 characters; every other block 3–12 lines (at most 16) of at most 64 characters, since the page sets those blocks two abreast. A longer line wraps under its own indent.
+- Length: `pr.pseudocode` 5–15 lines (at most 24) of at most 80 characters; every other block 3–12 lines (at most 16) of at most 64 characters, since the page sets those blocks two abreast. The marker counts toward the width. A longer line wraps under its own indent.
 
 Where to write it:
 

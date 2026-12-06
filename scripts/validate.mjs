@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { parseDiff } from "./graph-kit.mjs";
+import { countedFiles, parseDiff } from "./graph-kit.mjs";
 import { lineHas, readAt } from "./source.mjs";
 
 const STATUSES = new Set(["added", "modified", "removed", "unchanged"]);
@@ -287,7 +287,7 @@ export function validateGraph(g, work = null) {
     for (const [k, v] of Object.entries(expect)) if (p[k] !== v) errors.push(`pr.${k} is ${JSON.stringify(p[k])}, GitHub says ${JSON.stringify(v)}`);
 
     const ghPaths = new Set();
-    for (const f of gh.files) {
+    for (const f of countedFiles(gh, work.diff)) {
       ghPaths.add(f.path);
       const n = fileByPath.get(f.path);
       const want = GH_STATUS[f.status] ?? "modified";
@@ -298,7 +298,7 @@ export function validateGraph(g, work = null) {
       checked.files++;
       if (n.status !== want) errors.push(`node ${n.id}: status ${n.status}, GitHub says ${f.status} (→ ${want})`);
       if (n.lines && (n.lines.added !== f.additions || n.lines.removed !== f.deletions))
-        errors.push(`node ${n.id}: lines +${n.lines.added} −${n.lines.removed}, GitHub says +${f.additions} −${f.deletions}`);
+        errors.push(`node ${n.id}: lines +${n.lines.added} −${n.lines.removed}, ${f.countedFromDiff ? "the diff says (GitHub lists +0 −0)" : "GitHub says"} +${f.additions} −${f.deletions}`);
       if ((f.previousPath ?? undefined) !== (n.previousPath ?? undefined))
         errors.push(`node ${n.id}: previousPath ${JSON.stringify(n.previousPath)}, GitHub says ${JSON.stringify(f.previousPath)}`);
     }
@@ -319,9 +319,18 @@ export function validateGraph(g, work = null) {
         continue;
       }
       const have = new Set(d.lines);
-      const bad = n.code.split("\n").filter((l) => l !== "" && !l.startsWith("@@") && !have.has(l));
+      const bad = n.code.split("\n").filter((l) => l !== "" && !l.startsWith("@@") && !l.startsWith("\\") && !have.has(l));
+      const ranges = excerptRanges(n.code);
+      const hits = ranges.map((r) => excerptMatches(d.lines, r).length);
       if (bad.length) errors.push(`node ${n.id}: ${bad.length} code line(s) not in the diff of ${path}, e.g. ${JSON.stringify(bad[0].slice(0, 80))}`);
-      else checked.excerpts++;
+      else if (hits.includes(0)) {
+        const r = ranges[hits.indexOf(0)];
+        errors.push(`node ${n.id}: code lines ${r.header ? `under ${JSON.stringify(r.header.slice(0, 40))} ` : ""}are not consecutive lines of one hunk in the diff of ${path}; copy each range from the diff (excerpt() in graph-kit)`);
+      } else {
+        const many = hits.find((h) => h > 1);
+        if (many) warnings.push(`node ${n.id}: code matches ${many} places in the diff of ${path}; start it with its hunk's "@@" header so the page shows and numbers the right one`);
+        checked.excerpts++;
+      }
     }
 
     const all = [
@@ -402,18 +411,50 @@ function checkChangeAnalysis(g, work, errors, warnings) {
   }
 }
 
+// Code excerpts: ranges of a file's diff, "@@" hunk headers between them.
+/** An excerpt's ranges: the lines after each "@@" header (or before the first), with that header. */
+function excerptRanges(code) {
+  const out = [{ header: null, lines: [] }];
+  for (const l of code.replace(/\s+$/, "").split("\n")) {
+    if (l.startsWith("@@")) out.push({ header: l, lines: [] });
+    else if (!l.startsWith("\\")) out[out.length - 1].lines.push(l);
+  }
+  return out.filter((r) => r.lines.length);
+}
+const hunkAt = (header) => /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(header ?? "")?.slice(1, 3).join(",") ?? null;
+/** Where a range occurs in a file's diff lines as consecutive lines of one hunk (the hunk its header names, when it
+ *  has one): the index of each occurrence. A blank excerpt line stands for a blank context line. */
+function excerptMatches(lines, range) {
+  const want = hunkAt(range.header);
+  const hits = [];
+  let hunk = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith("@@")) {
+      hunk = hunkAt(lines[i]);
+      continue;
+    }
+    if (want && hunk !== want) continue;
+    let j = 0;
+    while (j < range.lines.length && i + j < lines.length && !lines[i + j].startsWith("@@") && (lines[i + j] === range.lines[j] || (range.lines[j] === "" && lines[i + j] === " "))) j++;
+    if (j === range.lines.length) hits.push(i);
+  }
+  return hits;
+}
+
 // Pseudocode: a diff of pseudocode per scope (the schema's Pseudocode section). The page shows it with nothing around it.
 const PSEUDO_MAX = { pr: 24, concept: 16, node: 16 }; // lines
 const PSEUDO_WIDTH = { pr: 80, concept: 64, node: 64 }; // characters: the PR's block is one wide column, the rest two abreast
 function checkPseudoText(text, where, max, errors, warnings, width = PSEUDO_WIDTH.node) {
   if (typeof text !== "string" || !text.trim()) return errors.push(`${where}: pseudocode must be a non-empty string`);
   const lines = text.replace(/\s+$/, "").split("\n");
-  const bad = lines.filter((l) => l !== "" && !/^[-+ ]/.test(l));
-  if (bad.length) errors.push(`${where}: every pseudocode line starts with "+", "-" or " " (${bad.length} do not, e.g. ${JSON.stringify(bad[0].slice(0, 60))})`);
+  const bad = lines.filter((l) => !/^[-+ ]/.test(l));
+  if (bad.length) errors.push(`${where}: every pseudocode line starts with "+", "-" or " ", a blank line too (${bad.length} do not, e.g. ${JSON.stringify(bad[0].slice(0, 60))})`);
+  const tabs = lines.filter((l) => l.includes("\t")).length;
+  if (tabs) errors.push(`${where}: ${tabs} pseudocode line(s) contain a tab; indent with spaces`);
   if (!lines.some((l) => l[0] === "+" || l[0] === "-")) warnings.push(`${where}: pseudocode has no "+" or "-" line, so it shows no change`);
   if (lines.length > max) warnings.push(`${where}: pseudocode has ${lines.length} lines; keep it to ${max}`);
-  const long = lines.filter((l) => l.replace(/\t/g, "    ").length > width).length;
-  if (long) warnings.push(`${where}: ${long} pseudocode line(s) longer than ${width} characters wrap on the page`);
+  const long = lines.filter((l) => l.length > width).length;
+  if (long) warnings.push(`${where}: ${long} pseudocode line(s) longer than ${width} characters (the marker included) wrap on the page`);
 }
 function checkPseudocode(g, errors, warnings) {
   const has = (x) => x !== undefined;
@@ -422,7 +463,7 @@ function checkPseudocode(g, errors, warnings) {
   for (const n of g.nodes) {
     if (!has(n.pseudocode)) continue;
     checkPseudoText(n.pseudocode, `node ${n.id}`, PSEUDO_MAX.node, errors, warnings);
-    if (n.status === "unchanged") warnings.push(`node ${n.id}: pseudocode on an unchanged box; the Pseudocode view shows changed boxes only`);
+    if (n.status === "unchanged") warnings.push(`node ${n.id}: pseudocode on an unchanged box; the Pseudocode view ignores it and shows changed boxes only`);
     else if (n.level === 3) warnings.push(`node ${n.id}: pseudocode on a symbol; the Code level shows its code instead`);
   }
   const any = has(g.pr.pseudocode) || g.concepts.some((c) => has(c.pseudocode)) || g.nodes.some((n) => has(n.pseudocode));

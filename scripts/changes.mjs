@@ -5,17 +5,23 @@
 //   - files whose change is a repeat (at most 3 one-off lines) are grouped into stacks for the Map's "Stack repeats"
 //   - with graph.migration: the old and new tools each package's changed lines mention, and the package manifests that
 //     still mention an old tool at the head commit
-// Lines that look like a credential are hidden, and very large diffs are cut, with a warning for each.
+// Every changed line is tagged and counted. The page embeds at most MAX_TOTAL_LINES diff lines (MAX_FILE_LINES per
+// file): first FIRST_LOOK lines of every file, then the rest of each as room allows, files the graph names first (their
+// pseudocode, symbols or highlights), data files such as catalogs last, smaller files before larger ones. Lines that look like a credential are
+// hidden. Each gets a warning.
 import { execFileSync } from "node:child_process";
 import { posix } from "node:path";
-import { parseDiff } from "./graph-kit.mjs";
+import { countedFiles, parseDiff } from "./graph-kit.mjs";
 import { secretIn } from "./validate.mjs";
 
 const GENERATED = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|npm-shrinkwrap\.json|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|composer\.lock|Gemfile\.lock|go\.sum)$/;
 /** Build and tool configs: a removed one is paired with what replaced it in the same directory. */
 const CONFIGISH = /(^|\/)(esbuild|vite|vitest|webpack|rollup|rolldown|tsup|babel|jest|eslint|prettier|oxlint|serverless|tsconfig)[\w.-]*\.(c|m)?(js|ts|json|ya?ml)$/;
-const MAX_FILE_LINES = 4000;
-const MAX_TOTAL_LINES = 60000;
+/** Data rather than code: catalogs, fixtures, snapshots, images as text. They get what is left of the page's room. */
+const DATA = /\.(json|jsonc|json5|ya?ml|toml|lock|snap|svg|csv|tsv|xml|plist|strings|stringsdict|po|pot|xliff|xlf|resx|arb|properties)$/i;
+const MAX_FILE_LINES = 4000; // diff lines the page embeds per file
+const MAX_TOTAL_LINES = 100000; // and in all (about 8 MB of page)
+const FIRST_LOOK = 120; // lines every file gets before any file gets more
 const NOVEL_STACK_LIMIT = 3; // a file with more one-off lines than this keeps its own box
 const trivial = (l) => /^[-+]\s*[{}()[\];,]*\s*$/.test(l);
 const combine = (statuses) => (new Set(statuses).size === 1 ? statuses[0] : "modified");
@@ -36,7 +42,7 @@ function compile(src, where, warnings) {
  */
 export function analyzeChanges(graph, work) {
   const warnings = [];
-  const { pr } = work;
+  const pr = { ...work.pr, files: countedFiles(work.pr, work.diff) };
   const parsed = parseDiff(work.diff);
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const fileNode = new Map(graph.nodes.filter((n) => n.level === 2 && n.path).map((n) => [n.path, n]));
@@ -71,20 +77,13 @@ export function analyzeChanges(graph, work) {
   }));
   const patternIds = new Set(patterns.map((p) => p.id));
 
-  // ---------- files and their changed lines ----------
-  let budget = MAX_TOTAL_LINES;
+  // ---------- files and their changed lines (all of them; what the page embeds is chosen at the end) ----------
   let hidden = 0;
   const files = pr.files.map((gf) => {
     const d = parsed.get(gf.path) ?? (gf.previousPath && parsed.get(gf.previousPath)) ?? null;
     const node = fileNode.get(gf.path);
     const generated = GENERATED.test(gf.path);
-    let raw = generated || !d ? [] : d.lines;
-    let truncated = false;
-    if (raw.length > MAX_FILE_LINES || raw.length > budget) {
-      raw = [];
-      truncated = true;
-    }
-    budget -= raw.length;
+    const raw = generated || !d ? [] : d.lines;
     return {
       path: gf.path,
       node: node?.id ?? null,
@@ -92,7 +91,7 @@ export function analyzeChanges(graph, work) {
       pkg: pkgOf(gf.path),
       status: node?.status ?? (gf.status === "added" ? "added" : gf.status === "removed" ? "removed" : "modified"),
       generated,
-      truncated,
+      truncated: false,
       raw: raw.map((l) => {
         if (!/^[-+ ]/.test(l) || !secretIn(l)) return l;
         hidden++;
@@ -101,8 +100,6 @@ export function analyzeChanges(graph, work) {
     };
   });
   if (hidden) warnings.push(`${hidden} diff line(s) looked like a credential and are hidden on the page`);
-  const cut = files.filter((f) => f.truncated);
-  if (cut.length) warnings.push(`${cut.length} file diff(s) too large to embed (${cut.slice(0, 3).map((f) => f.path).join(", ")}${cut.length > 3 ? ", …" : ""}); the page lists them without lines`);
 
   // Auto-detected repeats: changed lines whose shape occurs in 3+ files, words found in fewer than 3 files masked.
   const tok = (s) => s.match(/[A-Za-z0-9_@./$:-]+|\s+|./g) ?? [];
@@ -126,7 +123,8 @@ export function analyzeChanges(graph, work) {
       const s = l[0];
       if (s !== "+" && s !== "-") return [" ", l.slice(1), null];
       if (trivial(l)) return [s, l.slice(1), "t"];
-      const named = patterns.find((p) => p.rules.some((r) => (!r.path || r.path.test(f.path)) && r.line.test(l)));
+      // A match rule names the line; failing that, a pattern whose `files` hold the file claims all its lines.
+      const named = patterns.find((p) => p.rules.some((r) => (!r.path || r.path.test(f.path)) && r.line.test(l))) ?? patterns.find((p) => p.fileSet.has(f.path));
       if (named) return [s, l.slice(1), named.id];
       const k = shape(l);
       if (shapeFiles.get(k).size >= 3) {
@@ -138,6 +136,8 @@ export function analyzeChanges(graph, work) {
     delete f.raw;
     const ch = f.lines.filter((x) => x[0] === "+" || x[0] === "-");
     f.changed = ch.length;
+    f.added = ch.filter((x) => x[0] === "+").length;
+    f.removed = ch.length - f.added;
     f.novel = ch.filter((x) => x[2] === "n").length;
     f.trivial = ch.filter((x) => x[2] === "t").length;
     for (const x of ch) if (patternIds.has(x[2]) && !f.patterns.includes(x[2])) f.patterns.push(x[2]);
@@ -152,9 +152,7 @@ export function analyzeChanges(graph, work) {
       const shapes = new Map();
       for (const f of members)
         for (const x of f.lines) {
-          // A file pattern covers its members' changed lines; a line pattern only the lines it explains.
-          const counts = (x[0] === "+" || x[0] === "-") && (x[2] === p.id || (p.fileSet.has(f.path) && x[2] !== "t"));
-          if (!counts) continue;
+          if ((x[0] !== "+" && x[0] !== "-") || x[2] !== p.id) continue;
           lines++;
           const k = `${x[0]}${x[1].trim()}`;
           shapes.set(k, (shapes.get(k) ?? 0) + 1);
@@ -192,7 +190,7 @@ export function analyzeChanges(graph, work) {
     return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   };
   const stackKey = (f) => {
-    if (!f.node || f.generated || f.truncated || f.novel > NOVEL_STACK_LIMIT || f.changed === 0) return null;
+    if (!f.node || f.generated || f.novel > NOVEL_STACK_LIMIT || f.changed === 0) return null;
     const filePattern = f.patterns.find((id) => patterns.find((p) => p.id === id)?.fileSet.has(f.path));
     if (filePattern) return `pat:${filePattern}`;
     if (baseCount.get(posix.basename(f.path)) >= 3) return `base:${posix.basename(f.path)}`;
@@ -278,6 +276,45 @@ export function analyzeChanges(graph, work) {
       else if (x[2]?.startsWith("~")) totals.auto++;
       else totals.named++;
     }
+  }
+
+  // ---------- what the page embeds ----------
+  const fileOfNode = (n) => {
+    while (n && !(n.level === 2 && n.path)) n = byId.get(n.parent);
+    return n?.path ?? null;
+  };
+  const named = new Set();
+  for (const n of graph.nodes) if ((n.level === 2 && n.path && n.pseudocode) || n.level === 3) named.add(fileOfNode(n));
+  for (const h of graph.highlights ?? []) for (const id of h.nodeIds ?? []) named.add(fileOfNode(byId.get(id)));
+  const tier = (f) => (named.has(f.path) ? 0 : DATA.test(f.path) ? 2 : 1);
+  const order = files.filter((f) => f.lines.length).sort((a, b) => tier(a) - tier(b) || a.lines.length - b.lines.length);
+  // A first look at every file, then the rest of each as far as the room goes.
+  let room = MAX_TOTAL_LINES;
+  const kept = new Map();
+  for (const f of order) {
+    const k = Math.min(f.lines.length, FIRST_LOOK, room);
+    kept.set(f, k);
+    room -= k;
+  }
+  for (const f of order) {
+    const k = Math.min(f.lines.length, MAX_FILE_LINES, kept.get(f) + room);
+    room -= k - kept.get(f);
+    kept.set(f, k);
+  }
+  for (const f of order) {
+    const keep = kept.get(f);
+    if (keep === f.lines.length) continue;
+    f.truncated = true;
+    f.cut = keep === MAX_FILE_LINES ? "file" : "page"; // longer than a file may embed, or no room left on the page
+    f.omitted = f.lines.slice(keep).filter((x) => x[0] === "+" || x[0] === "-").length;
+    f.lines = f.lines.slice(0, keep);
+  }
+  const cut = files.filter((f) => f.truncated);
+  if (cut.length) {
+    const none = cut.filter((f) => !f.lines.length).length;
+    warnings.push(
+      `${cut.length} file diff(s) cut to fit the page, which embeds ${MAX_TOTAL_LINES.toLocaleString("en-US")} diff lines (${MAX_FILE_LINES.toLocaleString("en-US")} per file): ${none} without lines, ${cut.length - none} shortened (${cut.slice(0, 3).map((f) => f.path).join(", ")}${cut.length > 3 ? ", …" : ""}). The analysis still counts all their lines.`,
+    );
   }
   return {
     data: { files, patterns: outPatterns, autos, pairs, stacks, units, migration, totals },

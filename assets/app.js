@@ -4789,6 +4789,13 @@
     return `<div class="ddiff">${out}</div>`;
   }
   const stChip = (s) => `<span class="sc st-${s}"><span class="g">${glyph(s)}</span>${esc(ST[s].label)}</span>`;
+  /** Why a file's diff in the page stops early, and where to read the rest. */
+  function truncNote(f) {
+    const why = f.cut === "page" ? "The page holds only part of this PR's diff" : "This file's diff is too long to embed in full";
+    const rest = f.omitted ? `${fmtN(f.omitted)} changed line${f.omitted === 1 ? " is" : "s are"} not shown` : "Some lines are not shown";
+    const url = P.blobUrl(pr, f.status === "removed" ? "base" : "head", f.path);
+    return `${why}: ${rest}.${url ? ` <a href="${esc(url)}" target="_blank" rel="noopener">Open the file on GitHub</a>.` : ""}`;
+  }
   function openDiff(path, opts = {}) {
     const f = CHF.get(path);
     if (!f) return;
@@ -4810,7 +4817,7 @@
       const body = f.generated
         ? `<p class="dr-note">A generated file: its lines are not shown.</p>`
         : f.truncated
-          ? `<p class="dr-note">Too large to embed in the page; open it on GitHub.</p>`
+          ? `<p class="dr-note">${truncNote(f)}</p>${f.lines.length ? diffHtml(f, !all) : ""}`
           : diffHtml(f, !all);
       drawerEl.innerHTML = drHead(esc(path), sub, tools) + `<div class="dr-b">${body}</div>`;
       drawerEl._toggle = () => {
@@ -4947,8 +4954,8 @@
   const psRowsCache = new Map();
   const psCache = new Map();
   let psShown = []; // the blocks on the page, by data-i
-  /** A file's diff as rows { t: "+" | "-" | " ", text, n, hunk }: n is the line number after the PR (none on removed
-   *  lines, except in a deleted file); hunk marks a hunk's first row. */
+  /** A file's diff as rows { t: "+" | "-" | " ", text, n, hunk, h }: n is the line number after the PR (none on removed
+   *  lines, except in a deleted file); hunk marks a hunk's first row, and h names its hunk by the lines it starts at. */
   function psDiffRows(path) {
     if (psRowsCache.has(path)) return psRowsCache.get(path);
     const f = CHF.get(path);
@@ -4958,16 +4965,17 @@
       let base = 0;
       let head = 0;
       let hunk = false;
+      let h = "";
       for (const [s, t] of f.lines) {
         if (s === "@") {
           const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(t);
-          if (m) (base = Number(m[1])), (head = Number(m[2]));
+          if (m) (base = Number(m[1])), (head = Number(m[2])), (h = `${m[1]},${m[2]}`);
           hunk = true;
           continue;
         }
         if (s !== "+" && s !== "-" && s !== " ") continue;
         // One gutter, numbered like the file after the PR; a deleted file keeps its old numbers.
-        rows.push({ t: s, text: t, n: s !== "-" ? head : f.status === "removed" ? base : null, hunk });
+        rows.push({ t: s, text: t, n: s !== "-" ? head : f.status === "removed" ? base : null, hunk, h });
         hunk = false;
         if (s !== "+") base++;
         if (s !== "-") head++;
@@ -4976,58 +4984,72 @@
     psRowsCache.set(path, rows);
     return rows;
   }
-  /** Changed rows of rows[from, to) with one row of context around each run; skipped stretches become gaps. */
   /** Changed rows of rows[from, to) with one row of context around each run; skipped stretches become gaps. Changed
-   *  rows flagged in `ignore` count as context, and a gap opens the block when such rows were skipped before it. */
+   *  rows flagged in `ignore` count as context; a gap counts the changed rows it folds (`hidden`), and one closes the
+   *  block when such rows come after the last row shown. */
   function psCondense(rows, from = 0, to = rows.length, ignore = null) {
     const changed = (i) => rows[i].t !== " " && !(ignore && ignore[i]);
     const keep = new Set();
     for (let i = from; i < to; i++) if (changed(i)) for (let j = Math.max(from, i - 1); j <= Math.min(to - 1, i + 1); j++) keep.add(j);
     const out = [];
     let skipped = false;
+    let hidden = 0;
+    const gap = () => {
+      const last = out[out.length - 1];
+      if (last && last.gap) last.hidden += hidden;
+      else out.push({ gap: true, hidden });
+      hidden = 0;
+    };
     for (let i = from; i < to; i++) {
       if (!keep.has(i)) {
         if (out.length || rows[i].t !== " ") skipped = true;
+        if (rows[i].t !== " ") hidden++;
         continue;
       }
-      if ((skipped || (out.length && rows[i].hunk)) && !(out.length && out[out.length - 1].gap)) out.push({ gap: true });
+      if (skipped || (out.length && rows[i].hunk)) gap();
       skipped = false;
       out.push(rows[i]);
     }
+    if (hidden) gap();
     return out;
   }
+  /** Import, re-export and require statements, by their first line. */
+  const PS_IMPORT = /^(import\b|export\s+(type\s+)?(\*|\{)|(const|let|var)\s+[\w{},\s]+=\s*require\()/;
+  /** Brackets a line leaves open: ( and { minus ) and }. A statement continues while some are open. */
+  const psOpens = (t) => (t.match(/[({]/g) || []).length - (t.match(/[)}]/g) || []).length;
   /** Which rows are import or re-export statements, a statement spread over several lines included. */
   function psImportFlags(rows) {
     const flags = rows.map(() => false);
-    let open = false;
+    let open = 0;
     rows.forEach((r, i) => {
-      if (r.hunk) open = false;
+      if (r.hunk) open = 0;
       const t = r.text.trim();
-      const ends = /\bfrom\s*['"]|;\s*$/.test(t);
-      if (open) {
+      if (open > 0 || PS_IMPORT.test(t)) {
         flags[i] = true;
-        open = !ends;
-      } else if (/^import\b/.test(t) || /^export\s+(type\s+)?(\*|\{)/.test(t) || /^(const|let|var)\s+[\w{},\s]+=\s*require\(/.test(t)) {
-        flags[i] = true;
-        open = !ends && !/^import\s*['"]/.test(t) && !/require\(/.test(t);
+        open = Math.max(0, open + psOpens(t));
       }
     });
     return flags;
   }
   /** The rows a file's code block shows: a whole file added or deleted starts at its first code (license header,
-   *  comments and imports fold); a modified file leaves out import-only changes when it has others. */
+   *  comments and imports fold); a modified file leaves out import-only changes when it has others. What folds is
+   *  counted in the gap that stands for it, which opens the file's whole diff. */
   function psFileRows(n) {
     const rows = psDiffRows(n.path);
     if (!rows || !rows.length) return null;
     const whole = n.status === "added" || n.status === "removed";
-    const start = whole ? psPreamble(rows) : 0;
+    const start = whole ? psPreamble(rows, n.path) : 0;
     let ignore = null;
     if (!whole) {
       const imp = psImportFlags(rows);
       if (rows.some((r, i) => r.t !== " " && !imp[i])) ignore = imp;
     }
     const shown = psCondense(rows, start, rows.length, ignore);
-    return start && shown.length ? [{ gap: true }, ...shown] : shown;
+    if (!start || !shown.length) return shown;
+    const pre = rows.slice(0, start).filter((r) => r.t !== " ").length;
+    if (shown[0].gap) shown[0].hidden += pre;
+    else shown.unshift({ gap: true, hidden: pre });
+    return shown;
   }
   /** A symbol's verbatim excerpt ("+"/"-"/" " lines, "@@" between ranges) as unnumbered rows, for an excerpt the page
    *  cannot find in the file's diff (no change analysis, or a file too large to embed). */
@@ -5035,30 +5057,34 @@
     const out = [];
     for (const l of code.replace(/\s+$/, "").split("\n")) {
       if (l.startsWith("@@")) {
-        if (out.length && !out[out.length - 1].gap) out.push({ gap: true });
-      } else out.push({ t: l[0] === "+" || l[0] === "-" ? l[0] : " ", text: l.slice(1), n: null });
+        if (out.length && !out[out.length - 1].gap) out.push({ gap: true, hidden: 0 });
+      } else if (!l.startsWith("\\")) out.push({ t: l[0] === "+" || l[0] === "-" ? l[0] : " ", text: l.slice(1), n: null });
     }
     return out;
   }
-  /** The rows of its file's diff a symbol covers: its excerpt's lines, or without one the changed run that first names
-   *  it (with a row of context each side). Null when the excerpt is not found in the diff. */
+  /** The rows of its file's diff a symbol covers: its excerpt's ranges, each found as consecutive rows of one hunk (the
+   *  hunk its "@@" header names, when it has one), or without an excerpt the changed run that first names it (with a
+   *  row of context each side). Null when the excerpt is not found in the diff. */
   function psSymbolIdx(n, rows) {
     const idx = new Set();
     if (n.code) {
-      const segs = [[]];
+      const segs = [{ h: null, lines: [] }];
       for (const l of n.code.replace(/\s+$/, "").split("\n")) {
-        if (l.startsWith("@@")) segs.push([]);
-        else segs[segs.length - 1].push(l === "" ? " " : l);
+        if (l.startsWith("@@")) {
+          const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+          segs.push({ h: m ? `${m[1]},${m[2]}` : null, lines: [] });
+        } else if (!l.startsWith("\\")) segs[segs.length - 1].lines.push(l === "" ? " " : l);
       }
-      for (const seg of segs.filter((x) => x.length)) {
+      for (const seg of segs.filter((x) => x.lines.length)) {
+        const fits = (i) =>
+          seg.lines.every((l, j) => {
+            const r = rows[i + j];
+            return r && (j === 0 || !r.hunk) && r.t === l[0] && r.text === l.slice(1);
+          });
         let at = -1;
-        outer: for (let i = 0; i + seg.length <= rows.length; i++) {
-          for (let j = 0; j < seg.length; j++) if (rows[i + j].t !== seg[j][0] || rows[i + j].text !== seg[j].slice(1)) continue outer;
-          at = i;
-          break;
-        }
+        for (let i = 0; i + seg.lines.length <= rows.length && at < 0; i++) if ((!seg.h || rows[i].h === seg.h) && fits(i)) at = i;
         if (at < 0) return null;
-        for (let j = 0; j < seg.length; j++) idx.add(at + j);
+        for (let j = 0; j < seg.lines.length; j++) idx.add(at + j);
       }
       return idx;
     }
@@ -5077,15 +5103,18 @@
     const out = [];
     let prev = -2;
     for (const i of [...idx].sort((a, b) => a - b)) {
-      if (out.length && (i !== prev + 1 || rows[i].hunk)) out.push({ gap: true });
+      if (out.length && (i !== prev + 1 || rows[i].hunk)) out.push({ gap: true, hidden: 0 });
       out.push(rows[i]);
       prev = i;
     }
     return out;
   }
-  /** Code blocks for symbols of one file: excerpts that overlap or nearly touch merge into one block (the first
-   *  symbol's), so no line shows twice; an excerpt not found in the diff keeps its own unnumbered block. */
-  function psSymbolBlocks(syms, path) {
+  /** Symbols of one file found in its diff, as row ranges: ranges that overlap or nearly touch merge into one (the
+   *  first symbol's), so no line shows twice. An excerpt not found in the diff becomes an unnumbered block of its own.
+   *  A generated file shows no code. */
+  function psSymbolGroups(syms, path) {
+    const f = path ? CHF.get(path) : null;
+    if (f && f.generated) return { rows: null, merged: [], loose: [] };
     const rows = path ? psDiffRows(path) : null;
     const groups = [];
     const loose = [];
@@ -5103,7 +5132,64 @@
         last.max = Math.max(last.max, g.max);
       } else merged.push(g);
     }
+    return { rows, merged, loose };
+  }
+  function psSymbolBlocks(syms, path) {
+    const { rows, merged, loose } = psSymbolGroups(syms, path);
     return [...merged.map((g) => psCodeBlock(g.node, path, psRowsAt(rows, g.idx))), ...loose];
+  }
+  /** A file at Code: every row its code block shows plus its symbols' ranges, cut where a symbol begins and ends, so
+   *  each changed symbol shows under its own label and the changed lines between symbols stay under the file's. */
+  function psFileCodeBySymbol(n, syms) {
+    const rows = psDiffRows(n.path);
+    const shown = rows ? psFileRows(n) : null;
+    if (!syms.length || !shown) return syms.length ? psSymbolBlocks(syms, n.path) : psFileCode(n);
+    const { merged, loose } = psSymbolGroups(syms, n.path);
+    const at = new Map(rows.map((r, i) => [r, i]));
+    const keep = new Set(shown.filter((r) => !r.gap).map((r) => at.get(r)));
+    for (const g of merged) g.idx.forEach((i) => keep.add(i));
+    // A symbol owns its range and the context row on either side of it.
+    const owner = (i) =>
+      merged.find((g) => i >= g.min && i <= g.max) || (rows[i].t === " " && merged.find((g) => (i === g.min - 1 || i === g.max + 1) && !rows[Math.max(i, g.min)].hunk)) || null;
+    const changedIn = (a, b) => {
+      let k = 0;
+      for (let j = a; j < b; j++) if (rows[j].t !== " ") k++;
+      return k;
+    };
+    const segs = [];
+    const push = (g, row) => {
+      let seg = segs[segs.length - 1];
+      if (!seg || seg.g !== g) segs.push((seg = { g, rows: [] }));
+      seg.rows.push(row);
+    };
+    let prev = -1;
+    for (const i of [...keep].sort((a, b) => a - b)) {
+      const g = owner(i);
+      const last = segs[segs.length - 1];
+      const hidden = changedIn(prev + 1, i);
+      // Folded lines inside a symbol's range are the symbol's; elsewhere (imports, a file's head) they are the file's.
+      if (hidden) push(last && g && last.g === g ? g : null, { gap: true, hidden });
+      else if (last && last.g === g && (i !== prev + 1 || rows[i].hunk)) last.rows.push({ gap: true, hidden: 0 });
+      push(g, rows[i]);
+      prev = i;
+    }
+    const tail = changedIn(prev + 1, rows.length);
+    if (tail) push(null, { gap: true, hidden: tail });
+    // A stretch of the file's that is only folded lines (its imports, say) joins the block after it, or before it.
+    segs.forEach((seg, k) => {
+      if (seg.g || seg.rows.some((r) => !r.gap)) return;
+      const next = segs.slice(k + 1).find((x) => x.rows.length);
+      const prevSeg = segs.slice(0, k).reverse().find((x) => x.rows.length);
+      if (next) next.rows.unshift(...seg.rows);
+      else if (prevSeg) prevSeg.rows.push(...seg.rows);
+      else return;
+      seg.rows = [];
+    });
+    // The file's own stretches between symbols show when they change something.
+    const blocks = segs.filter((s) => s.g || s.rows.some((r) => (r.gap ? r.hidden : r.t !== " "))).map((s) => psCodeBlock(s.g ? s.g.node : n, n.path, s.rows));
+    const f = CHF.get(n.path);
+    if (f && f.omitted && blocks.length) blocks[blocks.length - 1].more += f.omitted;
+    return [...blocks, ...loose];
   }
   const psRowsOf = (text) =>
     text
@@ -5127,7 +5213,9 @@
     const rows = file ? psFileRows(n) : null; // the label points where the file's code block starts
     return { node: n.id, rows: psRowsOf(text), code: false, path: file ? n.path : null, label: file ? { path: n.path, line: rows ? psFirstLine(rows) : null } : { text: n.label } };
   }
-  function psCodeBlock(n, path, rows) {
+  /** At most PS_CAP rows of code; the changed rows past them, those its gaps fold and `extra` (changed lines the page
+   *  could not embed) count in "⋯ N more lines". */
+  function psCodeBlock(n, path, rows, extra = 0) {
     let shown = 0;
     let cut = rows.length;
     for (let i = 0; i < rows.length; i++)
@@ -5136,53 +5224,52 @@
         break;
       }
     const kept = rows.slice(0, cut);
-    while (kept.length && kept[kept.length - 1].gap) kept.pop();
-    const more = rows.slice(cut).filter((r) => !r.gap && r.t !== " ").length;
+    while (kept.length && kept[kept.length - 1].gap && !kept[kept.length - 1].hidden) kept.pop();
+    const more = rows.slice(cut).reduce((k, r) => k + (r.gap ? r.hidden || 0 : r.t !== " " ? 1 : 0), 0) + extra;
     return { node: n.id, rows: kept, code: true, path, more, label: path ? { path, line: psFirstLine(kept) } : { text: n.label } };
   }
   function psFileCode(n) {
     const f = CHF.get(n.path);
     if (!f || f.generated) return [];
-    // Too large to embed: the block keeps its place, and its fold opens the drawer that says so.
-    if (f.truncated) return [{ node: n.id, rows: [], code: true, path: n.path, more: n.linesTotal.added + n.linesTotal.removed, label: { path: n.path, line: null } }];
     const rows = psFileRows(n);
-    return rows && rows.length ? [psCodeBlock(n, n.path, rows)] : [];
+    const extra = f.omitted || 0; // changed lines the page could not embed; the fold's drawer says so
+    if (rows && rows.length) return [psCodeBlock(n, n.path, rows, extra)];
+    return extra ? [{ node: n.id, rows: [], code: true, path: n.path, more: extra, label: { path: n.path, line: null } }] : [];
   }
   /** Rows of a file's head before its first code: blank lines, comments, imports and re-exports, "use strict". */
-  function psPreamble(rows) {
+  function psPreamble(rows, path) {
+    const hashComments = !/\.(css|scss|sass|less|md|mdx|markdown|rst|txt|html?)$/i.test(path || ""); // "#" starts a selector or a title there
     let i = 0;
     let inComment = false;
-    let inImport = false;
+    let open = 0;
     for (; i < rows.length; i++) {
       const t = rows[i].text.trim();
       if (inComment) {
         if (t.includes("*/")) inComment = false;
         continue;
       }
-      // An import spread over several lines ends at its `from '…'` or its semicolon.
-      const ends = /\bfrom\s*['"]|;\s*$/.test(t);
-      if (inImport) {
-        inImport = !ends;
+      if (open > 0) {
+        open = Math.max(0, open + psOpens(t)); // an import spread over several lines
         continue;
       }
-      if (t === "" || t.startsWith("//") || t.startsWith("#") || /^['"]use strict['"];?$/.test(t)) continue;
+      if (t === "" || t.startsWith("//") || (hashComments && t.startsWith("#")) || /^['"]use strict['"];?$/.test(t)) continue;
       if (t.startsWith("/*")) {
         inComment = !t.includes("*/");
         continue;
       }
-      if (/^import\b/.test(t) || /^export\s+(type\s+)?(\*|\{)/.test(t)) {
-        inImport = !ends && !/^import\s*['"]/.test(t);
+      if (PS_IMPORT.test(t)) {
+        open = Math.max(0, psOpens(t));
         continue;
       }
-      if (/^(const|let|var)\s+[\w{},\s]+=\s*require\(/.test(t)) continue;
       break;
     }
     return i < rows.length ? i : 0;
   }
   const psKids = (n, concept) => n.children.filter((c) => c.changedDeep && model.nodeMatches(c, concept));
-  /** The blocks that show box n at detail L: its pseudocode, else what is inside it, down to the code. */
+  /** The blocks that show box n at detail L: its pseudocode, else what is inside it, down to the code. Pseudocode on an
+   *  unchanged box is ignored (the validator warns about it). */
   function psBlocksFor(n, L, concept) {
-    const text = pseudoOf(n.pseudocode);
+    const text = n.status === "unchanged" ? null : pseudoOf(n.pseudocode);
     if (n.level >= 3) {
       if (n.status === "unchanged") return [];
       const file = psFileOf(n);
@@ -5191,12 +5278,7 @@
     }
     if (n.level === 2 && n.path) {
       if (L <= 2 && text) return [psPseudoBlock(n, text)];
-      if (L >= 3) {
-        const syms = psKids(n, concept).filter((c) => c.level >= 3 && c.status !== "unchanged");
-        const parts = psSymbolBlocks(syms, n.path);
-        if (parts.length) return parts;
-      }
-      const code = psFileCode(n);
+      const code = L >= 3 ? psFileCodeBySymbol(n, psKids(n, concept).filter((c) => c.level >= 3 && c.status !== "unchanged")) : psFileCode(n);
       return code.length ? code : text ? [psPseudoBlock(n, text)] : [];
     }
     const kids = psKids(n, concept);
@@ -5267,10 +5349,13 @@
     const cut = shared < 1e9 ? shared : 0;
     const rows = b.rows
       .map((r, j) => {
-        if (r.gap) return `<div class="pr gap">${b.code ? '<span class="pn"></span>' : ""}<span class="pm">⋯</span><span></span></div>`;
+        const pn = b.code ? '<span class="pn"></span>' : "";
+        if (r.gap && r.hidden && b.path)
+          return `<button type="button" class="pr gap fold" data-psdiff="${esc(b.path)}">${pn}<span class="pm">⋯</span><span>${fmtN(r.hidden)} changed line${r.hidden === 1 ? "" : "s"} folded</span></button>`;
+        if (r.gap) return `<div class="pr gap">${pn}<span class="pm">⋯</span><span></span></div>`;
+        // The indent is padding, not spaces, so a row never wraps between its indent and its text.
         const ind = Math.max(0, lines[j].w - cut);
-        const text = " ".repeat(ind) + lines[j].rest;
-        return `<div class="pr ${r.t === "+" ? "add" : r.t === "-" ? "rem" : "ctx"}">${b.code ? `<span class="pn">${r.n ?? ""}</span>` : ""}<span class="pm">${r.t === "-" ? "−" : r.t === "+" ? "+" : ""}</span><span class="pt"${ind ? ` style="--in:${Math.min(ind, 40)}ch"` : ""}>${esc(text) || " "}</span></div>`;
+        return `<div class="pr ${r.t === "+" ? "add" : r.t === "-" ? "rem" : "ctx"}">${b.code ? `<span class="pn">${r.n ?? ""}</span>` : ""}<span class="pm">${r.t === "-" ? "−" : r.t === "+" ? "+" : ""}</span><span class="pt"${ind ? ` style="--in:${Math.min(ind, 40)}ch"` : ""}>${esc(lines[j].rest) || " "}</span></div>`;
       })
       .join("");
     const more = b.more ? `<button type="button" class="pr more" data-psdiff="${esc(b.path)}">⋯ ${fmtN(b.more)} more line${b.more === 1 ? "" : "s"}</button>` : "";
@@ -5319,6 +5404,7 @@
     if (r.top < box.top || r.top > box.bottom - 60) altBox.scrollTo({ top: altBox.scrollTop + r.top - box.top - 16, behavior: reduceMotion ? "auto" : "smooth" });
   }
   function renderPseudo(opts = {}) {
+    const hadFocus = altBox.contains(document.activeElement);
     const L = S.level ?? -2;
     const blocks = psBlocks(L, S.concept);
     psShown = blocks;
@@ -5331,9 +5417,17 @@
     document.body.dataset.boxes = String(blocks.length);
     document.body.dataset.psmax = L >= 3 ? "1" : "";
     psMarkSelection();
+    // Keep the anchor block where it was; without one, bring the selected box's block into view (a deep link, or
+    // switching to Pseudocode with a box selected).
     const a = opts.anchor;
-    const t = a ? psTarget(a.id, a.concept) : null;
-    altBox.scrollTop = t ? Math.max(0, altBox.scrollTop + t.getBoundingClientRect().top - altBox.getBoundingClientRect().top - Math.max(12, a.y)) : 0;
+    const t = a ? psTarget(a.id, a.concept) : S.selected ? psTarget(S.selected, null) : null;
+    const top = altBox.getBoundingClientRect().top;
+    altBox.scrollTop = t ? Math.max(0, altBox.scrollTop + t.getBoundingClientRect().top - top - (a ? Math.max(12, a.y) : 16)) : 0;
+    // Rebuilding the blocks drops focus; give it to the block the reader was on.
+    if (hadFocus) {
+      const f = t || altBox.querySelector(".psb");
+      if (f) f.focus({ preventScroll: true });
+    }
   }
   /** One detail level in or out, keeping `fig` (or the block in view) in place. */
   function psZoom(d, fig) {
@@ -5344,14 +5438,21 @@
     const anchor = fig ? { id: fig.dataset.psn || null, concept: fig.dataset.psc || null, y: fig.getBoundingClientRect().top - top } : psAnchorNow();
     setLevel(L, { psAnchor: anchor });
   }
-  /** Click or Enter on a block: select its box and zoom into it; at the deepest level, open its file's diff. */
+  /** Click or Enter on a block: select its box and zoom into it (a concept's block also picks that concept); at the
+   *  deepest level, open its file's diff. */
   function psActivate(fig) {
     const b = psShown[Number(fig.dataset.i)];
     if (!b) return;
+    const anchor = { id: fig.dataset.psn || null, concept: fig.dataset.psc || null, y: fig.getBoundingClientRect().top - altBox.getBoundingClientRect().top };
     if (b.node && b.node !== S.selected) select(b.node);
-    if (S.level >= levelRange().max) {
+    const R = levelRange();
+    const L = S.level ?? -2;
+    if (L >= R.max) {
       if (b.path && CHF.has(b.path)) openDiff(b.path, { all: true });
-    } else psZoom(1, fig);
+      return;
+    }
+    if (b.concept && b.concept !== S.concept) setConcept(b.concept);
+    setLevel(L + 1, { psAnchor: anchor });
   }
   function wirePseudo() {
     altBox.addEventListener("click", (e) => {
