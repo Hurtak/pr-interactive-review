@@ -4,9 +4,14 @@ Turn a GitHub pull request into one offline HTML file. Explore connections in Ma
 
 ![A review page in Map view: the pull request's changes drawn on its architecture, with the view, detail and concept controls on the right](docs/screenshot.png)
 
-## Install
+## Prerequisites
 
-You need Git, Node.js 20 or newer with npm, and Google Chrome for the page checks.
+- Git
+- Node.js 20 or newer with npm
+- GitHub CLI (`gh`), signed in to an account that can see the PR (fetches the PR's details and diff)
+- Google Chrome (the skill opens each page it builds in headless Chrome to check it and take screenshots)
+
+## Install
 
 ```sh
 git clone https://github.com/Hurtak/pr-interactive-review.git ~/.agents/skills/pr-interactive-review
