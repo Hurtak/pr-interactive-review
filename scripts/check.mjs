@@ -2,6 +2,8 @@
 //   - Map, Lanes and Tour at every detail level, the Concepts level (d=-1) included, and each view in dark mode
 //   - the filters (Changed only; one concept with Hide others), and stepping through the whole Tour
 //   - with a change analysis: Stack repeats, Patterns with a file's diff open, and Migration
+//   - with pseudocode: the Pseudocode view at every level, in dark mode and under a concept lens, and zooming in by a
+//     click on a block and by the = − keys
 // A run fails on a console error or warning, a page error, any request that leaves the file, a page that never
 // reports a successful first render, or a view that draws no boxes without saying that nothing matches.
 // Usage: node check.mjs <review.html> [--shots <dir>]   (default: <review>-shots next to the page)
@@ -63,6 +65,14 @@ if (changes && (changes.patterns.length || changes.autos.length)) {
   runs.push({ name: "patterns-diff", hash: "v=patterns", click: "[data-open^='file:']", shot: true });
 }
 if (changes?.migration?.swaps?.length) runs.push({ name: "migration", hash: "v=migration", shot: true });
+if (typeof data.pr?.pseudocode === "string" && data.pr.pseudocode.trim()) {
+  const names = { "-2": "pr", "-1": "concepts", 0: "services", 1: "modules", 2: "files", 3: "code" };
+  for (let d = -2; d <= 3; d++) runs.push({ name: `pseudo-${names[d]}`, hash: `v=pseudo&d=${d}`, shot: true });
+  runs.push({ name: "pseudo-dark", hash: "v=pseudo&d=0", dark: true, shot: true });
+  if (firstConcept) runs.push({ name: "pseudo-concept", hash: `v=pseudo&d=1&c=${encodeURIComponent(firstConcept)}` });
+  runs.push({ name: "pseudo-click-zoom", hash: "v=pseudo&d=-2", tap: ".psb", expectDetail: -1 });
+  runs.push({ name: "pseudo-keys-zoom", hash: "v=pseudo&d=-2", keys: ["=", "=", "=", "=", "=", "-"], expectDetail: 2 });
+}
 
 const browser = await chromium.launch({ channel: "chrome" });
 let failed = 0;
@@ -87,9 +97,17 @@ try {
       await p.waitForTimeout(400);
       if (!(await p.evaluate(() => document.querySelector("#drawer.open .dr-b")))) problems.push(`clicking ${r.click} opened no drawer`);
     }
+    if (r.tap) {
+      await p.click(r.tap);
+      await p.waitForTimeout(300);
+    }
     for (const k of r.keys ?? []) {
       await p.keyboard.press(k);
       await p.waitForTimeout(120);
+    }
+    if (r.expectDetail !== undefined) {
+      const d = await p.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("d"));
+      if (d !== String(r.expectDetail)) problems.push(`expected detail ${r.expectDetail} after zooming, the page is at ${d}`);
     }
     await p.waitForTimeout(500);
     const { boxes, emptyNote } = await p.evaluate(() => ({

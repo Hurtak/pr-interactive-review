@@ -5,6 +5,7 @@
 //   - every evidence line occurs in the cited file at the cited commit
 //   - no string looks like a credential
 //   - optional patterns and migration (change analysis): well-formed, compiling regexes, files the PR changed
+//   - pseudocode (the Pseudocode view): diff-shaped, on the PR, its concepts and every changed service and module
 // Usage: node validate.mjs <graph.json> [--work <dir>]
 //   Without --work only the schema is checked, and the output says so. build.mjs always passes --work.
 // Exits 1 on errors. Warnings are printed; the skill expects zero unless each one is explained.
@@ -28,9 +29,9 @@ const GH_STATUS = { added: "added", copied: "added", removed: "removed" };
 
 // Fields the page may receive; build.mjs drops everything else.
 const FIELDS = {
-  pr: "number title url author state isDraft mergedAt baseRef headSha baseSha additions deletions changedFiles summary",
-  concept: "id label description",
-  node: "id parent level kind label status concepts summary path previousPath language lines code evidence",
+  pr: "number title url author state isDraft mergedAt baseRef headSha baseSha additions deletions changedFiles summary pseudocode",
+  concept: "id label description pseudocode",
+  node: "id parent level kind label status concepts summary path previousPath language lines code pseudocode evidence",
   edge: "from to kind status label concepts evidence inferred",
   highlight: "title description nodeIds evidence inferred",
   pattern: "id label name verdict summary files match",
@@ -261,6 +262,7 @@ export function validateGraph(g, work = null) {
   }
 
   checkChangeAnalysis(g, work, errors, warnings);
+  checkPseudocode(g, errors, warnings);
   scanStrings(g, "graph", errors);
 
   // against GitHub, the diff and the code
@@ -398,6 +400,41 @@ function checkChangeAnalysis(g, work, errors, warnings) {
       if (l && l.paths !== undefined && (!Array.isArray(l.paths) || l.paths.some((p) => typeof p !== "string"))) errors.push("migration.leftovers.paths must be an array of pathspecs");
     }
   }
+}
+
+// Pseudocode: a diff of pseudocode per scope (the schema's Pseudocode section). The page shows it with nothing around it.
+const PSEUDO_MAX = { pr: 24, concept: 16, node: 16 }; // lines
+const PSEUDO_WIDTH = { pr: 80, concept: 64, node: 64 }; // characters: the PR's block is one wide column, the rest two abreast
+function checkPseudoText(text, where, max, errors, warnings, width = PSEUDO_WIDTH.node) {
+  if (typeof text !== "string" || !text.trim()) return errors.push(`${where}: pseudocode must be a non-empty string`);
+  const lines = text.replace(/\s+$/, "").split("\n");
+  const bad = lines.filter((l) => l !== "" && !/^[-+ ]/.test(l));
+  if (bad.length) errors.push(`${where}: every pseudocode line starts with "+", "-" or " " (${bad.length} do not, e.g. ${JSON.stringify(bad[0].slice(0, 60))})`);
+  if (!lines.some((l) => l[0] === "+" || l[0] === "-")) warnings.push(`${where}: pseudocode has no "+" or "-" line, so it shows no change`);
+  if (lines.length > max) warnings.push(`${where}: pseudocode has ${lines.length} lines; keep it to ${max}`);
+  const long = lines.filter((l) => l.replace(/\t/g, "    ").length > width).length;
+  if (long) warnings.push(`${where}: ${long} pseudocode line(s) longer than ${width} characters wrap on the page`);
+}
+function checkPseudocode(g, errors, warnings) {
+  const has = (x) => x !== undefined;
+  if (has(g.pr.pseudocode)) checkPseudoText(g.pr.pseudocode, "pr", PSEUDO_MAX.pr, errors, warnings, PSEUDO_WIDTH.pr);
+  for (const c of g.concepts) if (has(c.pseudocode)) checkPseudoText(c.pseudocode, `concept ${c.id}`, PSEUDO_MAX.concept, errors, warnings);
+  for (const n of g.nodes) {
+    if (!has(n.pseudocode)) continue;
+    checkPseudoText(n.pseudocode, `node ${n.id}`, PSEUDO_MAX.node, errors, warnings);
+    if (n.status === "unchanged") warnings.push(`node ${n.id}: pseudocode on an unchanged box; the Pseudocode view shows changed boxes only`);
+    else if (n.level === 3) warnings.push(`node ${n.id}: pseudocode on a symbol; the Code level shows its code instead`);
+  }
+  const any = has(g.pr.pseudocode) || g.concepts.some((c) => has(c.pseudocode)) || g.nodes.some((n) => has(n.pseudocode));
+  if (!has(g.pr.pseudocode)) {
+    warnings.push(any ? "pr.pseudocode missing: the page shows the Pseudocode view only with it" : "no pseudocode: the page has no Pseudocode view (the schema's Pseudocode section)");
+    return;
+  }
+  const list = (xs) => `${xs.slice(0, 4).join(", ")}${xs.length > 4 ? `, … (${xs.length - 4} more)` : ""}`;
+  const concepts = g.concepts.filter((c) => !has(c.pseudocode)).map((c) => c.id);
+  if (concepts.length) warnings.push(`pseudocode missing on ${concepts.length} concept(s): ${list(concepts)}; the Concepts level shows their services instead`);
+  const boxes = g.nodes.filter((n) => n.level <= 1 && n.status !== "unchanged" && !has(n.pseudocode)).map((n) => n.id);
+  if (boxes.length) warnings.push(`pseudocode missing on ${boxes.length} changed service or module box(es): ${list(boxes)}; the Pseudocode view shows what is inside them instead`);
 }
 
 export function printReport(file, { errors, warnings, stats, checked }) {

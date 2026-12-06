@@ -1,6 +1,7 @@
 /* UI of the interactive PR review: Map, Lanes and Tour views, the detail slider, concept dial, inspector and
- * story; with a change analysis also the Patterns and Migration modes, the Map's Concepts level and stacked boxes, and
- * the diff drawer. Plain browser JS, inlined by scripts/build.mjs after core.js (window.PRG) and the JSON. */
+ * story; with pseudocode in the graph the zoomable Pseudocode mode; with a change analysis also the Patterns and
+ * Migration modes, the Map's Concepts level and stacked boxes, and the diff drawer. Plain browser JS, inlined by
+ * scripts/build.mjs after core.js (window.PRG) and the JSON. */
 (function () {
   "use strict";
   const P = window.PRG;
@@ -51,8 +52,12 @@
   const edgeKindLabel = (k) => own(P.EDGE_KIND_LABEL, k) || k;
   const FILE_KINDS = new Set(["file", "test-file", "doc", "config"]);
   const STRUCT_KINDS = new Set(["imports", "tests", "deploys", "configures"]);
-  /** Change-analysis modes, present when the page carries the analysis: Patterns (repeated changes) and Migration. */
+  /** A pseudocode diff from the graph ("+", "-" or " " before each line), or null. */
+  const pseudoOf = (x) => (typeof x === "string" && x.trim() ? x : null);
+  /** Modes drawn over the stage instead of a diagram: Pseudocode (when the graph carries pr.pseudocode), and with a
+   *  change analysis Patterns (repeated changes) and Migration. */
   const ALT_MODES = [
+    ...(pseudoOf(pr.pseudocode) ? ["pseudo"] : []),
     ...(CH && (CH.patterns.length || CH.autos.length) ? ["patterns"] : []),
     ...(CH && CH.migration && CH.migration.swaps.length ? ["migration"] : []),
   ];
@@ -61,10 +66,11 @@
     map: { label: "Map", key: "M", hint: "nested architecture map", short: "architecture" },
     lanes: { label: "Lanes", key: "L", hint: "one swimlane per concept, upstream to downstream", short: "by concept" },
     tour: { label: "Tour", key: "T", hint: "guided story through the key changes", short: "the story" },
+    pseudo: { label: "Pseudocode", key: "D", hint: "the change as a pseudocode diff; Detail zooms from the whole PR down to the code", short: "zoomable diff" },
     patterns: { label: "Patterns", key: "R", hint: "repeated changes, each reviewed once, and the one-off code left over", short: "repeated edits" },
     migration: { label: "Migration", key: "G", hint: "the old tool each package leaves and what replaces it", short: "old → new tools" },
   };
-  const MODE_BY_KEY = { m: "map", l: "lanes", t: "tour", ...(ALT_MODES.includes("patterns") ? { r: "patterns" } : {}), ...(ALT_MODES.includes("migration") ? { g: "migration" } : {}) };
+  const MODE_BY_KEY = { m: "map", l: "lanes", t: "tour", ...(ALT_MODES.includes("pseudo") ? { d: "pseudo" } : {}), ...(ALT_MODES.includes("patterns") ? { r: "patterns" } : {}), ...(ALT_MODES.includes("migration") ? { g: "migration" } : {}) };
 
   // ---------- icons (24×24 stroke) ----------
   const ICON = {
@@ -119,6 +125,7 @@
     lanes: '<svg viewBox="0 0 24 24" class="icon"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M3.5 9.4h17M3.5 14.6h17M8.3 4v16"/></svg>',
     tour: '<svg viewBox="0 0 24 24" class="icon"><circle cx="6" cy="17.5" r="2.2"/><circle cx="18" cy="6.5" r="2.2"/><path d="M8.2 17.5h6.3a3 3 0 0 0 0-6h-5a3 3 0 0 1 0-6h6.3"/></svg>',
     edge: '<svg viewBox="0 0 24 24" class="icon"><circle cx="5.5" cy="12" r="2.5"/><path d="M8 12h10M15 8.5l3.5 3.5-3.5 3.5"/></svg>',
+    pseudo: '<svg viewBox="0 0 24 24" class="icon"><path d="M4 7.5h4M6 5.5v4M4 15.5h4M11 7.5h9M11 11.5h6M11 15.5h8M11 19.5h5"/></svg>',
     patterns: '<svg viewBox="0 0 24 24" class="icon"><rect x="4" y="9" width="12" height="10.5" rx="2"/><path d="M7.5 5.5h10a2 2 0 0 1 2 2V16"/></svg>',
     migration: '<svg viewBox="0 0 24 24" class="icon"><path d="M4 7h6c4 0 4 10 8 10h2M4 17h6c1.6 0 2.5-1.6 3.2-3.5M14 7h6"/><path d="m17.5 4.5 2.5 2.5-2.5 2.5M17.5 14.5l2.5 2.5-2.5 2.5"/></svg>',
   };
@@ -205,11 +212,28 @@
     return best;
   }
 
+  // ---------- detail levels per mode ----------
+  // Pseudocode zooms one step further out (the whole PR, d=-2) and always reaches the code (d=3), whatever the graph's
+  // deepest level; every other mode runs from the Concepts level to the graph's deepest level.
+  const PS_LEVELS = [
+    { level: -2, label: "PR", hint: "The whole pull request" },
+    { level: -1, label: "Concepts", hint: "One block per concept" },
+    { level: 0, label: "Services", hint: "One block per service or system" },
+    { level: 1, label: "Modules", hint: "One block per module" },
+    { level: 2, label: "Files", hint: "Each changed file: its pseudocode, or its code" },
+    { level: 3, label: "Code", hint: "The changed code of each symbol or file" },
+  ];
+  const levelRange = (mode = S.mode) =>
+    mode === "pseudo" ? { min: -2, max: 3, stops: PS_LEVELS } : { min: model.minLevel, max: model.maxLevel, stops: model.levels };
+  const levelLabel = (L, mode = S.mode) => (mode === "pseudo" ? PS_LEVELS.find((l) => l.level === L) || PS_LEVELS[0] : P.levelInfo(L));
+
   // ---------- state (hash: v, d, c, s, step, changed, hide) ----------
   const hs = P.hashState.read();
+  const mode0 = MODES.includes(hs.raw.v) ? hs.raw.v : "map";
+  const range0 = levelRange(mode0);
   const S = {
-    mode: MODES.includes(hs.raw.v) ? hs.raw.v : "map",
-    level: Number.isInteger(hs.detail) && hs.detail >= model.minLevel && hs.detail <= model.maxLevel ? hs.detail : hs.raw.z === "concepts" ? model.minLevel : null,
+    mode: mode0,
+    level: Number.isInteger(hs.detail) && hs.detail >= range0.min && hs.detail <= range0.max ? hs.detail : hs.raw.z === "concepts" ? model.minLevel : null,
     concept: hs.concept && model.conceptById.has(hs.concept) ? hs.concept : "all",
     selected: hs.selected && model.nodes.has(hs.selected) ? hs.selected : null,
     edgeSel: null, // Map and Lanes: a selected connection (not in the hash)
@@ -2794,6 +2818,7 @@
     flyTo(stepTarget(), opts);
   }
   function zoomBy(f) {
+    if (S.mode === "pseudo") return psZoom(f > 1 ? 1 : -1);
     if (isAlt()) return;
     stopCam();
     let t = { cx: cam.cx, cy: cam.cy, k: kClamp(cam.k * f) };
@@ -2939,6 +2964,7 @@
   }
   /** Bring a node's box into view the way the current mode does it. */
   function bringIntoView(id, opts = {}) {
+    if (id && S.mode === "pseudo") return psReveal(id);
     if (!id || !scene.layout || isAlt()) return;
     if (S.mode === "tour") {
       const rid = drawnRep(id);
@@ -3537,9 +3563,7 @@
     renderDetailStops();
   }
   function renderDetailStops() {
-    const stops = model.levels;
-    const min = model.minLevel;
-    const max = model.maxLevel;
+    const { min, max, stops } = levelRange();
     const span = Math.max(1, max - min);
     const input = $("#lvl");
     input.min = String(min);
@@ -3553,25 +3577,35 @@
   }
   function updateDetail() {
     if (S.level === null) return; // before the first layout picks a level
-    const min = model.minLevel;
-    const max = model.maxLevel;
+    const { min, max } = levelRange();
     const at = S.level;
     const input = $("#lvl");
     input.value = String(at);
     input.style.setProperty("--pct", `${((at - min) / Math.max(1, max - min)) * 100}%`);
-    const info = P.levelInfo(at);
+    const info = levelLabel(at);
     input.setAttribute("aria-valuetext", info.label);
     document.querySelectorAll("#ticks i").forEach((t) => t.classList.toggle("on", Number(t.dataset.l) <= at));
     document.querySelectorAll("#stops button").forEach((b) => b.classList.toggle("on", Number(b.dataset.l) === at));
-    $("#lvl-hint").textContent = `${info.hint} · ${getView(S.level, "all", true, S.mode === "map" && S.stacked).leaves.length} boxes`;
+    if (S.mode === "pseudo") {
+      const n = psBlocks(at, S.concept).length;
+      $("#lvl-hint").textContent = `${info.hint} · ${n} block${n === 1 ? "" : "s"}`;
+    } else $("#lvl-hint").textContent = `${info.hint} · ${getView(S.level, "all", true, S.mode === "map" && S.stacked).leaves.length} boxes`;
   }
   let renderSeq = 0;
   async function setLevel(L, opts = {}) {
-    L = clamp(L, model.minLevel, model.maxLevel);
+    const R = levelRange();
+    L = clamp(L, R.min, R.max);
     if (isAlt()) {
+      const from = S.level;
+      // Pseudocode keeps the block in view (or the one given) across the zoom.
+      const anchor = S.mode === "pseudo" && L !== from ? (opts.psAnchor ?? psAnchorNow()) : null;
       S.level = L;
       writeHash();
       updateDetail();
+      if (S.mode === "pseudo" && L !== from) {
+        renderPseudo({ anchor, dir: Math.sign(L - from) });
+        updateDial();
+      }
       return;
     }
     if (L === S.level && scene.layout && scene.layout.level === L) return;
@@ -3645,6 +3679,7 @@
   let dialAngle = 0;
   let dialPreview = null;
   function conceptCounts() {
+    if (S.mode === "pseudo") return model.concepts.map((c) => psBlocks(S.level ?? -2, c.id).length); // blocks, not boxes
     return model.concepts.map((c) => {
       const v = getView(S.level, c.id);
       return v.leaves.filter((n) => v.state.get(n.id) === "match").length;
@@ -3745,16 +3780,17 @@
     });
     const c = C[showI];
     $("#dial-cl").textContent = fitText(c.label, F.dialC, 64);
-    $("#dial-cs").textContent = `${counts[showI]} box${counts[showI] === 1 ? "" : "es"}`;
+    const unit = S.mode === "pseudo" ? ["block", "blocks"] : ["box", "boxes"];
+    $("#dial-cs").textContent = `${counts[showI]} ${unit[counts[showI] === 1 ? 0 : 1]}`;
     $("#dial-title").textContent = `${c.label}: ${c.description}`;
     $("#dial").classList.toggle("preview", dialPreview !== null && dialPreview !== sel);
     const dial = $("#dial");
     dial.setAttribute("aria-valuenow", String(sel));
     dial.setAttribute("aria-valuetext", `${C[sel].label}: ${C[sel].description}`);
     const desc = $("#cdesc");
-    const total = getView(S.level, "all").leaves.length;
+    const total = S.mode === "pseudo" ? psBlocks(S.level ?? -2, "all").length : getView(S.level, "all").leaves.length;
     desc.classList.toggle("preview", dialPreview !== null && dialPreview !== sel);
-    desc.innerHTML = `<b>${esc(c.label)}</b> — ${esc(c.description)} <span class="m">${counts[showI]} of ${total} boxes</span>`;
+    desc.innerHTML = `<b>${esc(c.label)}</b> — ${esc(c.description)} <span class="m">${counts[showI]} of ${total} ${S.mode === "pseudo" ? "blocks" : "boxes"}</span>`;
   }
   function setConcept(id, opts = {}) {
     if (!model.conceptById.has(id)) id = "all";
@@ -3764,7 +3800,13 @@
     rotateToIndex(conceptIndex(id), opts.animateKnob !== false);
     updateDial();
     if (!changed) return;
-    if (isAlt()) return;
+    if (isAlt()) {
+      if (S.mode === "pseudo") {
+        updateDetail();
+        renderPseudo({ anchor: psAnchorNow() });
+      }
+      return;
+    }
     if (S.mode === "tour") {
       restyle();
       updateRail(false);
@@ -4057,14 +4099,18 @@
       tour: [["→", "Next step (also <kbd>Space</kbd>)"], ["←", "Previous step"], ["P", "Autoplay the tour"], ["F", "Frame the current step"]],
       map: [[`1–${model.levels.length}`, "Detail level"], ["[ ]", "Previous / next concept"], ["F", "Fit the map"]],
       lanes: [[`1–${model.levels.length}`, "Detail level"], ["[ ]", "Focus the previous / next lane"], ["0", "Show every lane"], ["F", "Fit the width"]],
+      pseudo: [["Click", "Zoom into a block; at Code, open the file's diff"], ["= −", "Zoom in · out (also ⌃ scroll)"], [`1–${PS_LEVELS.length}`, "Detail level"], ["[ ]", "Previous / next concept"]],
       patterns: [["Click", "A file opens its diff, one-off lines highlighted"]],
       migration: [["Click", "A tool isolates its flows; a package lists its files"]],
     }[S.mode];
     rows.push([["M L T", ...ALT_MODES.map((m) => MODE_INFO[m].key)].join(" "), ["Map · Lanes · Tour", ...ALT_MODES.map((m) => MODE_INFO[m].label)].join(" · ")]);
-    rows.push(["Drag", S.mode === "lanes" ? "Pan · scroll to move · ⌃ scroll to zoom" : "Pan · scroll to zoom"]);
+    if (S.mode !== "pseudo") rows.push(["Drag", S.mode === "lanes" ? "Pan · scroll to move · ⌃ scroll to zoom" : "Pan · scroll to zoom"]);
     rows.push(["Esc", S.mode === "lanes" ? "Clear the selection, then the focus" : "Clear the selection"]);
     const keys = `<div class="keys">${rows.map(([k, t]) => `<kbd>${k}</kbd><span>${t}</span>`).join("")}</div>`;
-    const intro = `<p>Click any box${S.mode === "tour" ? "" : " or connection"} to see what changed in it: summary, lines, code excerpt and every connection.</p>`;
+    const intro =
+      S.mode === "pseudo"
+        ? `<p>Each block is the change as a pseudocode diff, or its code. Zoom from the whole PR down to the changed lines; the block you zoom into stays in view, and this panel shows what changed in it.</p>`
+        : `<p>Click any box${S.mode === "tour" ? "" : " or connection"} to see what changed in it: summary, lines, code excerpt and every connection.</p>`;
     if (S.mode === "lanes" && HIGHLIGHTS.length) {
       return `<div class="insp-empty"><div class="kicker">The story · ${HIGHLIGHTS.length} key change${HIGHLIGHTS.length === 1 ? "" : "s"}</div>
         <ol class="story">${HIGHLIGHTS.map((h, i) => `<li><button type="button" data-h="${i}"><span class="n">${i + 1}</span><span><b>${esc(h.title)}</b><span class="d">${esc(h.description || "")}</span></span></button></li>`).join("")}</ol>
@@ -4116,6 +4162,7 @@
     writeHash();
     renderInspector();
     restyle();
+    if (S.mode === "pseudo") psMarkSelection();
     document.querySelectorAll("#steps .chip").forEach((c) => c.classList.toggle("sel", c.dataset.node === id));
     if (id && opts.center) bringIntoView(id);
     scrollDockTo(!!id);
@@ -4473,8 +4520,9 @@
   }
 
   // ---------- keyboard ----------
-  // Every mode: M L T (R G) switch mode, 1–5 detail (Concepts … Symbols), [ ] concept, F fit, = − zoom, Esc clear. Tour: ← → Space Home End step,
-  // P autoplay, 0 frame. Lanes: 0 shows every lane. Shift+key combinations are left to the browser.
+  // Every mode: M L T (D R G) switch mode, 1–5 detail (Concepts … Symbols; Pseudocode 1–6, PR … Code), [ ] concept, F fit,
+  // = − zoom (Pseudocode: one detail level), Esc clear. Tour: ← → Space Home End step, P autoplay, 0 frame. Lanes: 0
+  // shows every lane. Shift+key combinations are left to the browser.
   function wireKeys() {
     window.addEventListener("keydown", (e) => {
       if (e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return;
@@ -4485,9 +4533,10 @@
       const kl = k.length === 1 ? k.toLowerCase() : k;
       if (MODE_BY_KEY[kl]) setMode(MODE_BY_KEY[kl]);
       else if (k === "Escape" && closeDrawer()) hideTip();
-      else if (/^[1-5]$/.test(k)) {
-        const L = model.minLevel + Number(k) - 1;
-        if (L > model.maxLevel) return;
+      else if (/^[1-6]$/.test(k)) {
+        const R = levelRange();
+        const L = R.min + Number(k) - 1;
+        if (L > R.max) return;
         setLevel(L);
       } else if (k === "[") stepConcept(-1);
       else if (k === "]") stepConcept(1);
@@ -4563,7 +4612,11 @@
     const fit = S.mode === "tour" ? "Frame the current step" : S.mode === "map" ? "Fit the map" : "Fit the width";
     $("#z-fit").title = `${fit} (F)`;
     $("#z-fit").setAttribute("aria-label", fit);
+    const pz = S.mode === "pseudo";
+    $("#z-in").title = pz ? "More detail (=)" : "Zoom in";
+    $("#z-out").title = pz ? "Less detail (−)" : "Zoom out";
     updateMapTools();
+    renderDetailStops(); // Pseudocode has its own stops
     updateDetail();
     syncAlt();
   }
@@ -4575,11 +4628,13 @@
     stopCam();
     hideTip();
     S.mode = mode;
+    if (S.level !== null) S.level = clamp(S.level, levelRange().min, levelRange().max); // Pseudocode's PR and Code levels
     S.hover = null;
     S.hoverEdge = null;
     S.story = null;
     if (mode === "tour" || isAlt(mode)) S.edgeSel = null;
     updateModeChrome();
+    updateDial(); // Pseudocode counts blocks
     writeHash();
     if (isAlt(mode)) {
       renderInspector();
@@ -4611,7 +4666,8 @@
   function onHashChange() {
     const h = P.hashState.read();
     const mode = MODES.includes(h.raw.v) ? h.raw.v : "map";
-    const L = Number.isInteger(h.detail) && h.detail >= model.minLevel && h.detail <= model.maxLevel ? h.detail : h.raw.z === "concepts" ? model.minLevel : S.level;
+    const R = levelRange(mode);
+    const L = Number.isInteger(h.detail) && h.detail >= R.min && h.detail <= R.max ? h.detail : h.raw.z === "concepts" ? model.minLevel : clamp(S.level ?? R.min, R.min, R.max);
     const c = h.concept && model.conceptById.has(h.concept) ? h.concept : "all";
     const s = h.selected && model.nodes.has(h.selected) ? h.selected : null;
     const step = clamp(parseInt(h.raw.step, 10) || 0, 0, LAST);
@@ -4867,7 +4923,8 @@
       altKind = want;
       altBox.textContent = "";
       altBox.className = `alt alt-${want}`;
-      if (want === "patterns") renderPatterns();
+      if (want === "pseudo") renderPseudo();
+      else if (want === "patterns") renderPatterns();
       else renderMigration();
     }
   }
@@ -4878,6 +4935,459 @@
       else hideTip();
     });
     altBox.addEventListener("mouseleave", hideTip);
+  }
+
+  // ---------- Pseudocode mode ----------
+  // The change as a pseudocode diff at every detail level: one block for the whole PR, then one per concept, service,
+  // module and file, and at Code the changed lines themselves. A block shows its scope and its lines and nothing else:
+  // no label for the whole PR, a concept's or box's label higher up, a path and line number for files and code. Where the
+  // graph has no pseudocode for a box, the boxes inside it stand in, down to a file's code. Clicking a block zooms into
+  // it; the Detail slider, = and −, and ⌃/⌘ + scroll zoom too, and the block in view stays in place across the zoom.
+  const PS_CAP = 30; // code rows per block; the rest folds into "⋯ N more lines", which opens the file's diff
+  const psRowsCache = new Map();
+  const psCache = new Map();
+  let psShown = []; // the blocks on the page, by data-i
+  /** A file's diff as rows { t: "+" | "-" | " ", text, n, hunk }: n is the line number after the PR (none on removed
+   *  lines, except in a deleted file); hunk marks a hunk's first row. */
+  function psDiffRows(path) {
+    if (psRowsCache.has(path)) return psRowsCache.get(path);
+    const f = CHF.get(path);
+    let rows = null;
+    if (f && !f.generated && f.lines.length) {
+      rows = [];
+      let base = 0;
+      let head = 0;
+      let hunk = false;
+      for (const [s, t] of f.lines) {
+        if (s === "@") {
+          const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(t);
+          if (m) (base = Number(m[1])), (head = Number(m[2]));
+          hunk = true;
+          continue;
+        }
+        if (s !== "+" && s !== "-" && s !== " ") continue;
+        // One gutter, numbered like the file after the PR; a deleted file keeps its old numbers.
+        rows.push({ t: s, text: t, n: s !== "-" ? head : f.status === "removed" ? base : null, hunk });
+        hunk = false;
+        if (s !== "+") base++;
+        if (s !== "-") head++;
+      }
+    }
+    psRowsCache.set(path, rows);
+    return rows;
+  }
+  /** Changed rows of rows[from, to) with one row of context around each run; skipped stretches become gaps. */
+  /** Changed rows of rows[from, to) with one row of context around each run; skipped stretches become gaps. Changed
+   *  rows flagged in `ignore` count as context, and a gap opens the block when such rows were skipped before it. */
+  function psCondense(rows, from = 0, to = rows.length, ignore = null) {
+    const changed = (i) => rows[i].t !== " " && !(ignore && ignore[i]);
+    const keep = new Set();
+    for (let i = from; i < to; i++) if (changed(i)) for (let j = Math.max(from, i - 1); j <= Math.min(to - 1, i + 1); j++) keep.add(j);
+    const out = [];
+    let skipped = false;
+    for (let i = from; i < to; i++) {
+      if (!keep.has(i)) {
+        if (out.length || rows[i].t !== " ") skipped = true;
+        continue;
+      }
+      if ((skipped || (out.length && rows[i].hunk)) && !(out.length && out[out.length - 1].gap)) out.push({ gap: true });
+      skipped = false;
+      out.push(rows[i]);
+    }
+    return out;
+  }
+  /** Which rows are import or re-export statements, a statement spread over several lines included. */
+  function psImportFlags(rows) {
+    const flags = rows.map(() => false);
+    let open = false;
+    rows.forEach((r, i) => {
+      if (r.hunk) open = false;
+      const t = r.text.trim();
+      const ends = /\bfrom\s*['"]|;\s*$/.test(t);
+      if (open) {
+        flags[i] = true;
+        open = !ends;
+      } else if (/^import\b/.test(t) || /^export\s+(type\s+)?(\*|\{)/.test(t) || /^(const|let|var)\s+[\w{},\s]+=\s*require\(/.test(t)) {
+        flags[i] = true;
+        open = !ends && !/^import\s*['"]/.test(t) && !/require\(/.test(t);
+      }
+    });
+    return flags;
+  }
+  /** The rows a file's code block shows: a whole file added or deleted starts at its first code (license header,
+   *  comments and imports fold); a modified file leaves out import-only changes when it has others. */
+  function psFileRows(n) {
+    const rows = psDiffRows(n.path);
+    if (!rows || !rows.length) return null;
+    const whole = n.status === "added" || n.status === "removed";
+    const start = whole ? psPreamble(rows) : 0;
+    let ignore = null;
+    if (!whole) {
+      const imp = psImportFlags(rows);
+      if (rows.some((r, i) => r.t !== " " && !imp[i])) ignore = imp;
+    }
+    const shown = psCondense(rows, start, rows.length, ignore);
+    return start && shown.length ? [{ gap: true }, ...shown] : shown;
+  }
+  /** A symbol's verbatim excerpt ("+"/"-"/" " lines, "@@" between ranges) as unnumbered rows, for an excerpt the page
+   *  cannot find in the file's diff (no change analysis, or a file too large to embed). */
+  function psExcerptRows(code) {
+    const out = [];
+    for (const l of code.replace(/\s+$/, "").split("\n")) {
+      if (l.startsWith("@@")) {
+        if (out.length && !out[out.length - 1].gap) out.push({ gap: true });
+      } else out.push({ t: l[0] === "+" || l[0] === "-" ? l[0] : " ", text: l.slice(1), n: null });
+    }
+    return out;
+  }
+  /** The rows of its file's diff a symbol covers: its excerpt's lines, or without one the changed run that first names
+   *  it (with a row of context each side). Null when the excerpt is not found in the diff. */
+  function psSymbolIdx(n, rows) {
+    const idx = new Set();
+    if (n.code) {
+      const segs = [[]];
+      for (const l of n.code.replace(/\s+$/, "").split("\n")) {
+        if (l.startsWith("@@")) segs.push([]);
+        else segs[segs.length - 1].push(l === "" ? " " : l);
+      }
+      for (const seg of segs.filter((x) => x.length)) {
+        let at = -1;
+        outer: for (let i = 0; i + seg.length <= rows.length; i++) {
+          for (let j = 0; j < seg.length; j++) if (rows[i + j].t !== seg[j][0] || rows[i + j].text !== seg[j].slice(1)) continue outer;
+          at = i;
+          break;
+        }
+        if (at < 0) return null;
+        for (let j = 0; j < seg.length; j++) idx.add(at + j);
+      }
+      return idx;
+    }
+    const name = n.label.replace(/[(<].*$/, "").trim();
+    const i = name.length < 3 ? -1 : rows.findIndex((r) => r.t !== " " && r.text.includes(name));
+    if (i < 0) return idx;
+    let a = i;
+    let b = i;
+    while (a > 0 && !rows[a].hunk && rows[a - 1].t !== " " && i - a < 6) a--;
+    while (b + 1 < rows.length && !rows[b + 1].hunk && rows[b + 1].t !== " " && b - a < 13) b++;
+    for (let j = Math.max(0, a - 1); j <= Math.min(rows.length - 1, b + 1); j++) idx.add(j);
+    return idx;
+  }
+  /** Rows at the given indexes, in order, with a gap wherever the diff skips lines. */
+  function psRowsAt(rows, idx) {
+    const out = [];
+    let prev = -2;
+    for (const i of [...idx].sort((a, b) => a - b)) {
+      if (out.length && (i !== prev + 1 || rows[i].hunk)) out.push({ gap: true });
+      out.push(rows[i]);
+      prev = i;
+    }
+    return out;
+  }
+  /** Code blocks for symbols of one file: excerpts that overlap or nearly touch merge into one block (the first
+   *  symbol's), so no line shows twice; an excerpt not found in the diff keeps its own unnumbered block. */
+  function psSymbolBlocks(syms, path) {
+    const rows = path ? psDiffRows(path) : null;
+    const groups = [];
+    const loose = [];
+    for (const s of syms) {
+      const idx = rows ? psSymbolIdx(s, rows) : null;
+      if (idx && idx.size) groups.push({ node: s, idx, min: Math.min(...idx), max: Math.max(...idx) });
+      else if (!idx && s.code) loose.push(psCodeBlock(s, path, psExcerptRows(s.code)));
+    }
+    groups.sort((a, b) => a.min - b.min);
+    const merged = [];
+    for (const g of groups) {
+      const last = merged[merged.length - 1];
+      if (last && g.min <= last.max + 3) {
+        g.idx.forEach((i) => last.idx.add(i));
+        last.max = Math.max(last.max, g.max);
+      } else merged.push(g);
+    }
+    return [...merged.map((g) => psCodeBlock(g.node, path, psRowsAt(rows, g.idx))), ...loose];
+  }
+  const psRowsOf = (text) =>
+    text
+      .replace(/\s+$/, "")
+      .split("\n")
+      .map((l) => (l[0] === "+" || l[0] === "-" ? { t: l[0], text: l.slice(1) } : { t: " ", text: l[0] === " " ? l.slice(1) : l }));
+  const psFirstLine = (rows) => {
+    const r = rows.find((x) => !x.gap && x.t !== " " && x.n) || rows.find((x) => !x.gap && x.n);
+    return r ? r.n : null;
+  };
+  const psFileOf = (n) => {
+    if (n.level === 2 && n.path) return n;
+    for (let i = n.ancestors.length - 1; i >= 0; i--) {
+      const a = model.node(n.ancestors[i]);
+      if (a && a.level === 2 && a.path) return a;
+    }
+    return null;
+  };
+  function psPseudoBlock(n, text) {
+    const file = n.level === 2 && n.path;
+    const rows = file ? psFileRows(n) : null; // the label points where the file's code block starts
+    return { node: n.id, rows: psRowsOf(text), code: false, path: file ? n.path : null, label: file ? { path: n.path, line: rows ? psFirstLine(rows) : null } : { text: n.label } };
+  }
+  function psCodeBlock(n, path, rows) {
+    let shown = 0;
+    let cut = rows.length;
+    for (let i = 0; i < rows.length; i++)
+      if (!rows[i].gap && ++shown > PS_CAP) {
+        cut = i;
+        break;
+      }
+    const kept = rows.slice(0, cut);
+    while (kept.length && kept[kept.length - 1].gap) kept.pop();
+    const more = rows.slice(cut).filter((r) => !r.gap && r.t !== " ").length;
+    return { node: n.id, rows: kept, code: true, path, more, label: path ? { path, line: psFirstLine(kept) } : { text: n.label } };
+  }
+  function psFileCode(n) {
+    const f = CHF.get(n.path);
+    if (!f || f.generated) return [];
+    // Too large to embed: the block keeps its place, and its fold opens the drawer that says so.
+    if (f.truncated) return [{ node: n.id, rows: [], code: true, path: n.path, more: n.linesTotal.added + n.linesTotal.removed, label: { path: n.path, line: null } }];
+    const rows = psFileRows(n);
+    return rows && rows.length ? [psCodeBlock(n, n.path, rows)] : [];
+  }
+  /** Rows of a file's head before its first code: blank lines, comments, imports and re-exports, "use strict". */
+  function psPreamble(rows) {
+    let i = 0;
+    let inComment = false;
+    let inImport = false;
+    for (; i < rows.length; i++) {
+      const t = rows[i].text.trim();
+      if (inComment) {
+        if (t.includes("*/")) inComment = false;
+        continue;
+      }
+      // An import spread over several lines ends at its `from '…'` or its semicolon.
+      const ends = /\bfrom\s*['"]|;\s*$/.test(t);
+      if (inImport) {
+        inImport = !ends;
+        continue;
+      }
+      if (t === "" || t.startsWith("//") || t.startsWith("#") || /^['"]use strict['"];?$/.test(t)) continue;
+      if (t.startsWith("/*")) {
+        inComment = !t.includes("*/");
+        continue;
+      }
+      if (/^import\b/.test(t) || /^export\s+(type\s+)?(\*|\{)/.test(t)) {
+        inImport = !ends && !/^import\s*['"]/.test(t);
+        continue;
+      }
+      if (/^(const|let|var)\s+[\w{},\s]+=\s*require\(/.test(t)) continue;
+      break;
+    }
+    return i < rows.length ? i : 0;
+  }
+  const psKids = (n, concept) => n.children.filter((c) => c.changedDeep && model.nodeMatches(c, concept));
+  /** The blocks that show box n at detail L: its pseudocode, else what is inside it, down to the code. */
+  function psBlocksFor(n, L, concept) {
+    const text = pseudoOf(n.pseudocode);
+    if (n.level >= 3) {
+      if (n.status === "unchanged") return [];
+      const file = psFileOf(n);
+      const code = psSymbolBlocks([n], file ? file.path : null);
+      return code.length ? code : text ? [psPseudoBlock(n, text)] : [];
+    }
+    if (n.level === 2 && n.path) {
+      if (L <= 2 && text) return [psPseudoBlock(n, text)];
+      if (L >= 3) {
+        const syms = psKids(n, concept).filter((c) => c.level >= 3 && c.status !== "unchanged");
+        const parts = psSymbolBlocks(syms, n.path);
+        if (parts.length) return parts;
+      }
+      const code = psFileCode(n);
+      return code.length ? code : text ? [psPseudoBlock(n, text)] : [];
+    }
+    const kids = psKids(n, concept);
+    if (text && (L <= n.level || !kids.length)) return [psPseudoBlock(n, text)];
+    const parts = kids.flatMap((c) => psBlocksFor(c, L, concept));
+    return parts.length || !text ? parts : [psPseudoBlock(n, text)];
+  }
+  /** Services in concept order (user-facing first), then graph order, so every level reads in the same order. */
+  function psRoots(concept) {
+    const ci = (n) => {
+      const i = model.concepts.findIndex((c) => c.id === n.primaryConcept);
+      return i < 0 ? 1e9 : i;
+    };
+    return model.roots.filter((r) => r.changedDeep && model.nodeMatches(r, concept)).sort((a, b) => ci(a) - ci(b) || ordIndex.get(a.id) - ordIndex.get(b.id));
+  }
+  function psConceptBlock(cid) {
+    const c = model.conceptById.get(cid);
+    const text = c && cid !== "all" ? pseudoOf(c.pseudocode) : null;
+    if (!text) return null;
+    const cn = model.conceptNodes.find((x) => x.concept === cid);
+    return { node: cn ? cn.id : null, concept: cid, rows: psRowsOf(text), code: false, path: null, label: { text: c.label } };
+  }
+  function psBlocks(L, concept) {
+    const key = `${L}|${concept}`;
+    if (psCache.has(key)) return psCache.get(key);
+    let out = [];
+    if (L <= -2 && concept === "all") out = [{ node: null, rows: psRowsOf(pr.pseudocode || ""), code: false, path: null, label: null }];
+    else if (L <= -1) {
+      // A concept without pseudocode shows its services; a concept that is no service's main concept shows only its own.
+      const one = concept !== "all" ? psConceptBlock(concept) : null;
+      if (one) out = [one];
+      else if (concept !== "all") out = psRoots(concept).flatMap((r) => psBlocksFor(r, 0, concept));
+      else {
+        const done = new Set();
+        for (const c of model.concepts) {
+          if (c.id === "all") continue;
+          const b = psConceptBlock(c.id);
+          const cn = model.conceptNodes.find((x) => x.concept === c.id);
+          if (b) out.push(b);
+          else if (cn) out.push(...psKids(cn, "all").flatMap((r) => psBlocksFor(r, 0, "all")));
+          if (cn) done.add(cn.id);
+        }
+        for (const cn of model.conceptNodes) if (!done.has(cn.id)) out.push(...psKids(cn, "all").flatMap((r) => psBlocksFor(r, 0, "all")));
+      }
+    } else out = psRoots(concept).flatMap((r) => psBlocksFor(r, L, concept));
+    psCache.set(key, out);
+    return out;
+  }
+  function psLabelHtml(b) {
+    if (!b.label) return "";
+    if (b.label.text !== undefined) return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span></div>`;
+    const p = b.label.path;
+    const i = p.lastIndexOf("/");
+    const dir = i >= 0 ? `${P.shortPath(p.slice(0, i), 4)}/` : "";
+    return `<div class="psb-h path" title="${esc(p)}"><span class="psb-dir"><bdo dir="ltr">${esc(dir)}</bdo></span><span class="psb-t">${esc(p.slice(i + 1))}</span>${b.label.line ? `<span class="psb-ln">:${b.label.line}</span>` : ""}</div>`;
+  }
+  /** Leading whitespace as columns (a tab is 4) and the text after it. */
+  function psIndent(text) {
+    const m = /^[ \t]*/.exec(text)[0];
+    let w = 0;
+    for (const ch of m) w = ch === "\t" ? w + 4 - (w % 4) : w + 1;
+    return { w, rest: text.slice(m.length) };
+  }
+  function psBlockHtml(b, i) {
+    // Code drops the indent its rows share; a wrapped row continues under its own indent, a little further in.
+    const lines = b.rows.map((r) => (r.gap ? null : psIndent(r.text)));
+    const shared = b.code ? Math.min(...lines.filter((l) => l && l.rest).map((l) => l.w), 1e9) : 0;
+    const cut = shared < 1e9 ? shared : 0;
+    const rows = b.rows
+      .map((r, j) => {
+        if (r.gap) return `<div class="pr gap">${b.code ? '<span class="pn"></span>' : ""}<span class="pm">⋯</span><span></span></div>`;
+        const ind = Math.max(0, lines[j].w - cut);
+        const text = " ".repeat(ind) + lines[j].rest;
+        return `<div class="pr ${r.t === "+" ? "add" : r.t === "-" ? "rem" : "ctx"}">${b.code ? `<span class="pn">${r.n ?? ""}</span>` : ""}<span class="pm">${r.t === "-" ? "−" : r.t === "+" ? "+" : ""}</span><span class="pt"${ind ? ` style="--in:${Math.min(ind, 40)}ch"` : ""}>${esc(text) || " "}</span></div>`;
+      })
+      .join("");
+    const more = b.more ? `<button type="button" class="pr more" data-psdiff="${esc(b.path)}">⋯ ${fmtN(b.more)} more line${b.more === 1 ? "" : "s"}</button>` : "";
+    return `<figure class="psb${b.code ? " code" : ""}" tabindex="0" data-i="${i}"${b.node ? ` data-psn="${esc(b.node)}"` : ""}${b.concept ? ` data-psc="${esc(b.concept)}"` : ""}>${psLabelHtml(b)}<div class="psb-b">${rows}${more}</div></figure>`;
+  }
+  /** Where the reader is: the selected block when it is in view, else the first block in view, and its offset. */
+  function psAnchorNow() {
+    if (S.mode !== "pseudo" || altBox.hidden) return null;
+    const top = altBox.getBoundingClientRect().top;
+    const bottom = top + altBox.clientHeight;
+    const at = (f) => ({ id: f.dataset.psn || null, concept: f.dataset.psc || null, y: f.getBoundingClientRect().top - top });
+    const sel = altBox.querySelector(".psb.sel");
+    if (sel) {
+      const r = sel.getBoundingClientRect();
+      if (r.bottom > top + 24 && r.top < bottom - 24) return at(sel);
+    }
+    for (const f of altBox.querySelectorAll(".psb")) if (f.getBoundingClientRect().bottom > top + 24) return at(f);
+    return null;
+  }
+  /** The block for a box: itself, else the box it sits in (zoomed out), else its first part (zoomed in). */
+  function psTarget(id, concept) {
+    const figs = [...altBox.querySelectorAll(".psb")];
+    const byId = (x) => figs.find((f) => f.dataset.psn === x);
+    let t = id ? byId(id) : null;
+    if (!t && id && model.nodes.has(id)) {
+      const n = model.node(id);
+      for (let i = n.ancestors.length - 1; i >= 0 && !t; i--) t = byId(n.ancestors[i]);
+      if (!t) t = figs.find((f) => f.dataset.psn && model.isDescendantOrSelf(f.dataset.psn, id));
+    }
+    if (!t && concept) t = figs.find((f) => f.dataset.psc === concept) || figs.find((f) => f.dataset.psn && model.nodes.has(f.dataset.psn) && model.node(f.dataset.psn).conceptsDeep.has(concept));
+    return t || null;
+  }
+  function psMarkSelection() {
+    const sel = S.selected;
+    altBox.querySelectorAll(".psb").forEach((f) => {
+      const id = f.dataset.psn;
+      f.classList.toggle("sel", !!id && id === sel);
+      f.classList.toggle("insel", !!id && !!sel && id !== sel && model.isDescendantOrSelf(id, sel));
+    });
+  }
+  function psReveal(id) {
+    const t = psTarget(id, null);
+    if (!t) return;
+    const r = t.getBoundingClientRect();
+    const box = altBox.getBoundingClientRect();
+    if (r.top < box.top || r.top > box.bottom - 60) altBox.scrollTo({ top: altBox.scrollTop + r.top - box.top - 16, behavior: reduceMotion ? "auto" : "smooth" });
+  }
+  function renderPseudo(opts = {}) {
+    const L = S.level ?? -2;
+    const blocks = psBlocks(L, S.concept);
+    psShown = blocks;
+    const lvl = levelLabel(L, "pseudo").label.toLowerCase();
+    const cl = S.concept !== "all" && model.conceptById.has(S.concept) ? model.conceptById.get(S.concept).label : null;
+    const zoom = opts.dir > 0 ? " zin" : opts.dir < 0 ? " zout" : "";
+    altBox.innerHTML = blocks.length
+      ? `<div class="ps-doc${blocks.length === 1 ? " one" : ""}${zoom}" data-level="${L}">${blocks.map(psBlockHtml).join("")}</div>`
+      : `<div class="ps-empty"><p>${cl ? `Nothing at ${esc(lvl)} detail matches <b>${esc(cl)}</b>.` : `Nothing to show at ${esc(lvl)} detail.`}</p>${cl ? `<button type="button" class="linkbtn" data-concept="all">Show every concept</button>` : ""}</div>`;
+    document.body.dataset.boxes = String(blocks.length);
+    document.body.dataset.psmax = L >= 3 ? "1" : "";
+    psMarkSelection();
+    const a = opts.anchor;
+    const t = a ? psTarget(a.id, a.concept) : null;
+    altBox.scrollTop = t ? Math.max(0, altBox.scrollTop + t.getBoundingClientRect().top - altBox.getBoundingClientRect().top - Math.max(12, a.y)) : 0;
+  }
+  /** One detail level in or out, keeping `fig` (or the block in view) in place. */
+  function psZoom(d, fig) {
+    const R = levelRange();
+    const L = clamp((S.level ?? -2) + d, R.min, R.max);
+    if (L === S.level) return;
+    const top = altBox.getBoundingClientRect().top;
+    const anchor = fig ? { id: fig.dataset.psn || null, concept: fig.dataset.psc || null, y: fig.getBoundingClientRect().top - top } : psAnchorNow();
+    setLevel(L, { psAnchor: anchor });
+  }
+  /** Click or Enter on a block: select its box and zoom into it; at the deepest level, open its file's diff. */
+  function psActivate(fig) {
+    const b = psShown[Number(fig.dataset.i)];
+    if (!b) return;
+    if (b.node && b.node !== S.selected) select(b.node);
+    if (S.level >= levelRange().max) {
+      if (b.path && CHF.has(b.path)) openDiff(b.path, { all: true });
+    } else psZoom(1, fig);
+  }
+  function wirePseudo() {
+    altBox.addEventListener("click", (e) => {
+      if (S.mode !== "pseudo") return;
+      const more = e.target.closest("[data-psdiff]");
+      if (more) return openDiff(more.dataset.psdiff, { all: true });
+      const fig = e.target.closest(".psb");
+      if (!fig || (window.getSelection && String(window.getSelection()).length)) return; // selecting text is not a click
+      psActivate(fig);
+    });
+    altBox.addEventListener("keydown", (e) => {
+      if (S.mode !== "pseudo" || e.key !== "Enter" || !e.target.classList || !e.target.classList.contains("psb")) return;
+      e.preventDefault();
+      psActivate(e.target);
+    });
+    // ⌃/⌘ + scroll (and trackpad pinch): one level per gesture, around the block under the pointer.
+    let acc = 0;
+    let last = 0;
+    let stepped = 0;
+    altBox.addEventListener(
+      "wheel",
+      (e) => {
+        if (S.mode !== "pseudo" || !(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault();
+        const now = performance.now();
+        if (now - last > 250) acc = 0;
+        last = now;
+        acc += e.deltaY;
+        if (Math.abs(acc) < 40 || now - stepped < 400) return;
+        const d = acc < 0 ? 1 : -1;
+        acc = 0;
+        stepped = now;
+        psZoom(d, e.target.closest ? e.target.closest(".psb") : null);
+      },
+      { passive: false },
+    );
   }
 
   // ---------- Patterns mode ----------
@@ -5193,11 +5703,12 @@
     wireMapTools();
     wireDrawer();
     wireAlt();
+    wirePseudo();
     wirePatternLinks();
     wireMinimap();
     wireLaneRail();
     wireInspectorHover();
-    if (!elk && S.mode !== "lanes") {
+    if (!elk && S.mode !== "lanes" && !isAlt()) {
       if (S.level === null) S.level = defaultLevel();
       updateDetail();
       updateDial();
@@ -5206,8 +5717,11 @@
       return;
     }
     if (isAlt()) {
-      // Opened on a change-analysis mode: no scene until another mode is chosen.
-      if (S.level === null) S.level = Math.min(1, model.maxLevel);
+      // Opened on a mode drawn over the stage: no scene until another mode is chosen. Pseudocode opens on the whole PR.
+      if (S.level === null) {
+        S.level = S.mode === "pseudo" ? -2 : Math.min(1, model.maxLevel);
+        if (S.mode === "pseudo") renderPseudo();
+      }
       updateDetail();
       dialAngle = (conceptIndex(S.concept) * 360) / model.concepts.length;
       setKnobAngle(dialAngle, false);

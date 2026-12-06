@@ -1,6 +1,6 @@
 # Interactive PR Review
 
-Turn a GitHub pull request into one offline HTML file. Explore connections in Map, group changes in Lanes, or follow the Tour from concepts down to individual symbols. Patterns and Migration views appear when the PR contains the corresponding changes.
+Turn a GitHub pull request into one offline HTML file. Explore connections in Map, group changes in Lanes, or follow the Tour from concepts down to individual symbols. Pseudocode shows the change as a pseudocode diff and zooms from the whole PR down to the changed code. Patterns and Migration views appear when the PR contains the corresponding changes.
 
 ## Install
 

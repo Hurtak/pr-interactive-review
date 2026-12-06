@@ -68,6 +68,8 @@ From the skeleton:
 
 Add context nodes, edges (each with evidence), concepts and highlights (each with evidence).
 
+Write the pseudocode for the Pseudocode view (the schema's Pseudocode section): `pr.pseudocode`, one per concept, one per changed service and module, and one per file that matters. It is a diff of pseudocode, written from the code you read in step 3; the page shows nothing around it.
+
 - `pr.summary` and the highlights are written for a reviewer: what changed, why, and what to look at.
 - State as fact only what the cited code shows. Mark the rest `inferred`, saying what it depends on, or leave it out.
 - Name env vars and secrets; leave their values out.
@@ -98,9 +100,9 @@ The build runs the same checks and refuses on any error. It then analyses the di
 node SKILL/scripts/check.mjs <output.html> --shots W/shots
 ```
 
-This loads the page in headless Chrome: every view at every detail level, dark mode, the filters, a walk through the whole Tour, the Concepts level of each view and, with a change analysis, Stack repeats, Patterns (with a diff open) and Migration. It fails on errors, on requests that leave the file, and on views that draw nothing without saying why.
+This loads the page in headless Chrome: every view at every detail level, dark mode, the filters, a walk through the whole Tour, the Concepts level of each view, the Pseudocode view at each of its levels with zooming by click and keys and, with a change analysis, Stack repeats, Patterns (with a diff open) and Migration. It fails on errors, on requests that leave the file, and on views that draw nothing without saying why.
 
-Then open the screenshots in `W/shots`: `map-default`, `map-dark`, `lanes-fit` (the whole Lanes board), `tour-default`, `tour-step1`, `map-concepts`, `lanes-concepts` and `tour-concepts`, plus `patterns`, `map-stacked-files` and `migration` when the page has them. Check that labels read cleanly, the boxes sit where the architecture says they should, and the first highlight frames the boxes it describes. When something is off, fix the graph (the schema's Labels and Edges sections name the levers) and rebuild.
+Then open the screenshots in `W/shots`: `map-default`, `map-dark`, `lanes-fit` (the whole Lanes board), `tour-default`, `tour-step1`, `map-concepts`, `lanes-concepts` and `tour-concepts`, plus `patterns`, `map-stacked-files` and `migration` when the page has them, and the Pseudocode levels `pseudo-pr` through `pseudo-code`. Check that labels read cleanly, the boxes sit where the architecture says they should, and the first highlight frames the boxes it describes. In Pseudocode, check that each level reads as code at its own grain, from the whole PR down to the changed lines. When something is off, fix the graph (the schema's Labels and Edges sections name the levers) and rebuild.
 
 Done when every run is clean and the screenshots look right.
 

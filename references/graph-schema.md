@@ -25,6 +25,7 @@ interface PrGraph {
     deletions: number;
     changedFiles: number;
     summary: string; // 2–4 plain sentences: what changed and why, for a reviewer
+    pseudocode?: string; // the whole PR as a pseudocode diff; the page has a Pseudocode view only with it (see Pseudocode)
   };
   concepts: Concept[]; // ordered for the concept selector, user-facing first (see order below)
   nodes: Node[];
@@ -62,6 +63,7 @@ interface Concept {
   id: string; // one of the standard ids below, or a short kebab-case custom id
   label: string; // short, e.g. "UI", "Database", "Service communication"
   description: string; // one sentence, specific to this PR
+  pseudocode?: string; // the change seen through this concept, as a pseudocode diff (see Pseudocode)
 }
 
 interface Node {
@@ -78,6 +80,7 @@ interface Node {
   language?: string; // "ts", "tsx", "py", "php", "tf", "yaml", "sql", "md", ...
   lines?: { added: number; removed: number }; // non-negative integers; required on changed file nodes (GitHub's counts)
   code?: string; // symbols only, optional: ≤ 20 verbatim lines of this file's diff ("+"/"-"/" " prefixes; an "@@" line may separate two ranges)
+  pseudocode?: string; // levels 0–2, changed boxes: this box's change as a pseudocode diff (see Pseudocode)
   evidence?: Evidence[]; // optional: where an unchanged context node lives in the code
 }
 
@@ -221,6 +224,37 @@ Add `patterns` when the PR repeats an edit in several files (renames, API migrat
 Add `migration` when the PR replaces a tool or library. `leftovers.match` runs as `git grep -E` (POSIX extended, so no `\b`) over `leftovers.paths` pathspecs at the head commit; exclude vendored folders with `:(exclude)dir/**`.
 
 The validator checks that ids are unique, regexes compile and `files` are files the PR changes; the build warns about a pattern that matches nothing. Diff lines that look like a credential are hidden on the page, and lockfiles count as generated.
+
+## Pseudocode
+
+The Pseudocode view shows the PR as a diff of pseudocode, and its Detail slider zooms it: **PR** (one block for the whole PR) → **Concepts** → **Services** → **Modules** → **Files** → **Code**. A block is its lines and one label, nothing else: no label for the whole PR, the concept's or box's label above that, the path and first changed line for a file. At **Code** the page shows real code, numbered from the diff: each changed symbol's `code` excerpt, or the file's changed lines. Where a box has no pseudocode, the boxes inside it stand in, down to a file's code; a box with nothing inside it (an external package, a database) keeps its pseudocode at every deeper level. Generated files such as lockfiles show no code.
+
+Each line starts with `+` (behaviour the PR adds), `-` (behaviour it removes) or a space (context), as in a unified diff; indent with spaces after the marker.
+
+```
+ on prepare-rename request
+-  ask the TS 6 tsserver plugin
++  if useTsgo is off: ask the TS 6 plugin
++  else if ts7 context is enabled: ask the native TS 7 service
++  else: return no rename
+```
+
+- Write code, not prose: calls, conditions, loops, data shapes, routes, tables, settings. Use the names in the code you read, and shorten a body to the line that matters.
+- A changed behaviour is a `-` line and the `+` line that replaces it. Keep only the context lines that place them. Code that moves and keeps its behaviour is context; mark only what changed.
+- A repeated mechanical edit is one representative `-`/`+` pair, not a line per file.
+- Put no commentary, explanations or file names as labels in the lines: the block shows nothing else, and its label says where it is. Paths that are code, such as an import specifier or a runtime path, stay.
+- Each level states the change at its own grain: the PR's block names the flows, a module's block its functions and their conditions. Do not repeat a coarser block line for line.
+- Length: `pr.pseudocode` 5–15 lines (at most 24) of at most 80 characters; every other block 3–12 lines (at most 16) of at most 64 characters, since the page sets those blocks two abreast. A longer line wraps under its own indent.
+
+Where to write it:
+
+- `pr.pseudocode`: the whole PR, its entry points and main flow before → after.
+- Every concept: the change seen through it (for "UI", what a person sees and does).
+- Every changed level-0 and level-1 box: the change inside it.
+- Level-2 files a reviewer must read, when their code is long or does not explain itself. Other files show their code at Files. Skip short or mechanical files, and a file that is its module's only file: the module's block already says it.
+- Never level 3: Code shows each symbol's `code` excerpt, so give the symbols that matter one.
+
+The validator checks every block's shape and warns about concepts and changed services and modules without pseudocode.
 
 ## Highlights
 
