@@ -1,7 +1,7 @@
-/* UI of the interactive PR review: Map, Lanes and Tour views, the detail slider, concept dial, inspector and
- * story; with pseudocode in the graph the zoomable Pseudocode mode; with a change analysis also the Patterns and
- * Migration modes, the Map's Concepts level and stacked boxes, and the diff drawer. Plain browser JS, inlined by
- * scripts/build.mjs after core.js (window.PRG) and the JSON. */
+/* UI of the interactive PR review: the Map and Lanes views with the tour (the story steps, stepped through over either
+ * view's own diagram), the detail slider, concept dial and inspector; with pseudocode in the graph the zoomable
+ * Pseudocode mode; with a change analysis also the Patterns and Migration modes, the Map's Concepts level and stacked
+ * boxes, and the diff drawer. Plain browser JS, inlined by scripts/build.mjs after core.js (window.PRG) and the JSON. */
 (function () {
   "use strict";
   const P = window.PRG;
@@ -55,22 +55,21 @@
   /** A pseudocode diff from the graph ("+", "-" or " " before each line), or null. */
   const pseudoOf = (x) => (typeof x === "string" && x.trim() ? x : null);
   /** Modes drawn over the stage instead of a diagram: Pseudocode (when the graph carries pr.pseudocode), and with a
-   *  change analysis Patterns (repeated changes) and Migration. */
+   *  change analysis Patterns (named patterns, or deleted configs beside their replacements) and Migration. */
   const ALT_MODES = [
     ...(pseudoOf(pr.pseudocode) ? ["pseudo"] : []),
-    ...(CH && (CH.patterns.length || CH.autos.length) ? ["patterns"] : []),
+    ...(CH && (CH.patterns.length || CH.pairs.length) ? ["patterns"] : []),
     ...(CH && CH.migration && CH.migration.swaps.length ? ["migration"] : []),
   ];
-  const MODES = ["map", "lanes", "tour", ...ALT_MODES];
+  const MODES = ["map", "lanes", ...ALT_MODES];
   const MODE_INFO = {
     map: { label: "Map", key: "M", hint: "nested architecture map", short: "architecture" },
     lanes: { label: "Lanes", key: "L", hint: "one swimlane per concept, upstream to downstream", short: "by concept" },
-    tour: { label: "Tour", key: "T", hint: "guided story through the key changes", short: "the story" },
     pseudo: { label: "Pseudocode", key: "D", hint: "the change as a pseudocode diff; Detail zooms from the whole PR down to the code", short: "zoomable diff" },
-    patterns: { label: "Patterns", key: "R", hint: "repeated changes, each reviewed once, and the one-off code left over", short: "repeated edits" },
+    patterns: { label: "Patterns", key: "R", hint: "repeated changes, each reviewed once", short: "repeated edits" },
     migration: { label: "Migration", key: "G", hint: "the old tool each package leaves and what replaces it", short: "old → new tools" },
   };
-  const MODE_BY_KEY = { m: "map", l: "lanes", t: "tour", ...(ALT_MODES.includes("pseudo") ? { d: "pseudo" } : {}), ...(ALT_MODES.includes("patterns") ? { r: "patterns" } : {}), ...(ALT_MODES.includes("migration") ? { g: "migration" } : {}) };
+  const MODE_BY_KEY = { m: "map", l: "lanes", ...(ALT_MODES.includes("pseudo") ? { d: "pseudo" } : {}), ...(ALT_MODES.includes("patterns") ? { r: "patterns" } : {}), ...(ALT_MODES.includes("migration") ? { g: "migration" } : {}) };
 
   // ---------- icons (24×24 stroke) ----------
   const ICON = {
@@ -176,7 +175,7 @@
     return [text.slice(0, best).trimEnd(), fitText(text.slice(best).trimStart(), font, max)];
   }
 
-  // ---------- story steps ----------
+  // ---------- story steps (the tour: Overview, one step per highlight, The full picture) ----------
   const HIGHLIGHTS = model.highlights
     .map((h) => ({ ...h, nodeIds: (h.nodeIds || []).filter((id) => model.nodes.has(id)) }))
     .filter((h) => h.title);
@@ -198,12 +197,6 @@
       viewCache.set(k, v);
     }
     return v;
-  }
-  /** Tour: the deepest level with at most 30 boxes. */
-  function defaultLevel() {
-    let best = 0;
-    for (let L = 0; L <= model.maxLevel; L++) if (getView(L, "all").leaves.length <= 30) best = L;
-    return best;
   }
   /** Lanes: the deepest of Modules and Files with at most 44 boxes. */
   function lanesDefaultLevel() {
@@ -227,9 +220,11 @@
     mode === "pseudo" ? { min: -2, max: 3, stops: PS_LEVELS } : { min: model.minLevel, max: model.maxLevel, stops: model.levels };
   const levelLabel = (L, mode = S.mode) => (mode === "pseudo" ? PS_LEVELS.find((l) => l.level === L) || PS_LEVELS[0] : P.levelInfo(L));
 
-  // ---------- state (hash: v, d, c, s, step, changed, hide) ----------
+  // ---------- state (hash: v, d, c, s, tour, step, changed, hide, stack) ----------
+  // The tour is not a view: tour=1 turns it on over Map or Lanes. Links from before (v=tour) open the Map with it on.
   const hs = P.hashState.read();
   const mode0 = MODES.includes(hs.raw.v) ? hs.raw.v : "map";
+  const tourIn = (raw) => raw.tour === "1" || raw.v === "tour";
   const range0 = levelRange(mode0);
   const S = {
     mode: mode0,
@@ -237,11 +232,11 @@
     concept: hs.concept && model.conceptById.has(hs.concept) ? hs.concept : "all",
     selected: hs.selected && model.nodes.has(hs.selected) ? hs.selected : null,
     edgeSel: null, // Map and Lanes: a selected connection (not in the hash)
+    tour: tourIn(hs.raw), // the story rail is on (shown in Map and Lanes; kept, hidden, in the other views)
     step: clamp(parseInt(hs.raw.step, 10) || 0, 0, LAST),
     playing: false,
     hover: null,
     hoverEdge: null,
-    story: null, // Lanes: node ids of the story step hovered in the inspector
     changedOnly: hs.raw.changed === "1", // Map
     hideOthers: hs.raw.hide === "1", // Map
     stacked: hs.raw.stack === "1" && model.stacks.length > 0, // Map: repeated files drawn as one stack box each
@@ -252,6 +247,7 @@
       detail: S.level,
       concept: S.concept,
       selected: S.selected,
+      tour: S.tour ? 1 : null,
       step: S.step,
       changed: S.changedOnly ? 1 : null,
       hide: S.hideOthers ? 1 : null,
@@ -261,12 +257,11 @@
   }
 
   // ---------- layouts: one per mode, cached by what each one depends on ----------
-  // tour: per level (ELK per container, concept independent) · map: per level and Map filters (one nested ELK graph)
-  // lanes: per level and focused concept (swimlanes with a fisheye on the focused lane)
+  // map: per level and Map filters (one nested ELK graph) · lanes: per level and focused concept (swimlanes with a
+  // fisheye on the focused lane). Neither depends on the tour: a story step only restyles and moves the camera.
   const elk = typeof ELK !== "undefined" ? new ELK() : null;
   const layoutCache = new Map();
   function layoutKey(st) {
-    if (st.mode === "tour") return `tour|${st.level}`;
     if (st.mode === "map") return `map|${st.level}|${st.changedOnly ? 1 : 0}|${st.hideOthers && st.concept !== "all" ? st.concept : "*"}|${st.stacked ? 1 : 0}`;
     return `lanes|${st.level}|${st.concept}`;
   }
@@ -277,11 +272,9 @@
     if (!p) {
       p = !elk && st.mode !== "lanes"
         ? Promise.reject(new Error(NO_ENGINE))
-        : st.mode === "tour"
-          ? computeTourLayout(st.level)
-          : st.mode === "map"
-            ? computeMapLayout(projectMap(st))
-            : Promise.resolve().then(() => computeLanesLayout(st.level, st.concept));
+        : st.mode === "map"
+          ? computeMapLayout(projectMap(st))
+          : Promise.resolve().then(() => computeLanesLayout(st.level, st.concept));
       p = p.then((lay) => {
         lay.key = key;
         lay.stacked = st.mode === "map" && !!st.stacked;
@@ -322,157 +315,6 @@
     return { variant: "std", w, h, big, sig: `std|${w}|${h}` };
   }
 
-  // ---------- Tour layout: ELK per container (SEPARATE_CHILDREN); edges are drawn by us as curves ----------
-  // Roots (services, stores, queues) are packed into rows in flow order (rectpacking). Every container lays out its own
-  // children with ELK layered, using the view's edges lifted to the children of their lowest common container, so frames
-  // stay compact and flow-ordered. Containers that come out very wide left-to-right are re-laid top-down in a second
-  // pass, which is kept only when the whole picture fits the stage better.
-  function stageAspect() {
-    const vp = viewport("tour");
-    return clamp(vp.uw / vp.uh, 0.8, 2.4);
-  }
-  function commonOpts() {
-    return {
-      "elk.algorithm": "layered",
-      "elk.edgeRouting": "ORTHOGONAL",
-      "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
-      "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-    };
-  }
-  /** The top boxes of a view: concepts at the Concepts level, services (and the stacks' box) below it. */
-  function viewRoots(v) {
-    return (v.level < 0 ? model.conceptNodes : v.stacked && model.stackGroup ? [...model.roots, model.stackGroup] : model.roots).filter((r) => v.visible.has(r.id));
-  }
-  function liftEdges(v) {
-    const owned = new Map();
-    for (const e of v.edges) {
-      const a = model.node(e.from);
-      const b = model.node(e.to);
-      // Only drawn ancestors group edges (a concept above a drawn service is not drawn below the Concepts level).
-      const pa = [...a.ancestors.filter((x) => v.visible.has(x)), a.id];
-      const pb = [...b.ancestors.filter((x) => v.visible.has(x)), b.id];
-      let i = 0;
-      while (i < pa.length && i < pb.length && pa[i] === pb[i]) i++;
-      if (i >= pa.length || i >= pb.length) continue;
-      const owner = i === 0 ? "__root" : pa[i - 1];
-      const key = pa[i] + "\u0001" + pb[i];
-      if (!owned.has(owner)) owned.set(owner, new Map());
-      const m = owned.get(owner);
-      if (!m.has(key)) m.set(key, { id: `${owner}::${pa[i]}=>${pb[i]}`, sources: [pa[i]], targets: [pb[i]] });
-    }
-    return owned;
-  }
-  /** Roots sorted by longest-path rank over root-level edges (callers before callees), then data order. */
-  function orderRoots(roots, rootEdges) {
-    const ids = new Set(roots.map((r) => r.id));
-    const out = new Map(roots.map((r) => [r.id, []]));
-    for (const e of rootEdges) if (ids.has(e.sources[0]) && ids.has(e.targets[0])) out.get(e.sources[0]).push(e.targets[0]);
-    const rank = new Map(roots.map((r) => [r.id, 0]));
-    for (let pass = 0; pass < roots.length; pass++) {
-      let changed = false;
-      for (const [a, list] of out) for (const b of list) if (rank.get(b) < rank.get(a) + 1 && rank.get(a) + 1 < roots.length) {
-        rank.set(b, rank.get(a) + 1);
-        changed = true;
-      }
-      if (!changed) break;
-    }
-    const idx = new Map(roots.map((r, i) => [r.id, i]));
-    return roots.slice().sort((a, b) => rank.get(a.id) - rank.get(b.id) || idx.get(a.id) - idx.get(b.id));
-  }
-  async function computeTourLayout(level) {
-    const t0 = performance.now();
-    const v = getView(level, "all");
-    const dims = new Map();
-    const depthOf = new Map();
-    const owned = liftEdges(v);
-    const ownedEdges = (id) => [...(owned.has(id) ? owned.get(id).values() : [])];
-    const aspect = stageAspect();
-    const dirs = new Map();
-    const build = (n, depth) => {
-      depthOf.set(n.id, depth);
-      if (v.isContainer.has(n.id)) {
-        const kids = n.children.filter((c) => v.visible.has(c.id));
-        const tw = measure(n.label, depth === 0 ? F.f0 : F.fn) + 96 + (n.linesTotal.added || n.linesTotal.removed ? 70 : 0);
-        return {
-          id: n.id,
-          layoutOptions: {
-            ...commonOpts(),
-            "elk.direction": dirs.get(n.id) || "RIGHT",
-            "elk.padding": `[top=${depth === 0 ? 54 : 46},left=16,bottom=16,right=16]`,
-            "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
-            "elk.nodeSize.minimum": `(${Math.round(Math.min(tw, 380))},70)`,
-            "elk.spacing.nodeNode": "20",
-            "elk.layered.spacing.nodeNodeBetweenLayers": "54",
-            "elk.spacing.componentComponent": "24",
-            "elk.aspectRatio": "1.4",
-          },
-          children: kids.map((c) => build(c, depth + 1)),
-          edges: ownedEdges(n.id),
-        };
-      }
-      const d = cardDims(n);
-      dims.set(n.id, d);
-      return { id: n.id, width: d.w, height: d.h };
-    };
-    const roots = orderRoots(
-      viewRoots(v),
-      ownedEdges("__root"),
-    );
-    const graph = () => ({
-      id: "__root",
-      layoutOptions: {
-        "elk.algorithm": "rectpacking",
-        "elk.hierarchyHandling": "SEPARATE_CHILDREN",
-        "elk.spacing.nodeNode": "44",
-        "elk.aspectRatio": aspect.toFixed(2),
-        "elk.padding": "[top=24,left=24,bottom=24,right=24]",
-      },
-      children: roots.map((r) => build(r, 0)),
-      edges: [],
-    });
-    const vp = viewport("tour");
-    const fitK = (r) => Math.min(vp.uw / (r.width || 1), vp.uh / (r.height || 1));
-    let res = await elk.layout(graph());
-    const wide = [];
-    const scan = (k) => {
-      for (const c of k.children || []) {
-        if (c.children && c.children.length && c.width / Math.max(1, c.height) > 2.4) wide.push(c.id);
-        scan(c);
-      }
-    };
-    scan(res);
-    if (wide.length) {
-      wide.forEach((id) => dirs.set(id, "DOWN"));
-      const res2 = await elk.layout(graph());
-      if (fitK(res2) > fitK(res) * 1.02) res = res2;
-    }
-    const rects = new Map();
-    const walk = (k, ox, oy) => {
-      for (const c of k.children || []) {
-        const x = ox + c.x;
-        const y = oy + c.y;
-        rects.set(c.id, { x, y, w: c.width, h: c.height, depth: depthOf.get(c.id) || 0 });
-        walk(c, x, y);
-      }
-    };
-    walk(res, 0, 0);
-    const lay = finishLayout({
-      mode: "tour",
-      level,
-      view: v,
-      rects,
-      dims,
-      cardIds: v.leaves.map((n) => n.id),
-      frameIds: v.containers.map((n) => n.id),
-      edges: v.edges,
-      bounds: { x: 0, y: 0, w: res.width || 100, h: res.height || 100 },
-    });
-    lay.geo = tourEdgeGeometry(lay.edges, (id) => rects.get(id));
-    lay.liveGeo = (rectOf) => tourEdgeGeometry(lay.edges, rectOf);
-    lay.ms = performance.now() - t0;
-    return lay;
-  }
-
   // ---------- Map layout: one nested ELK graph (service ⊃ module ⊃ file ⊃ symbol), ELK-routed orthogonal edges ----------
   /** What is on the map: the view at this level, minus unchanged context ("Changed only") and minus boxes outside the
    *  concept lens ("Hide others"). Containers whose children all drop out become boxes. */
@@ -503,13 +345,11 @@
   }
   // One ELK run costs about 0.7 ms per cost unit on a big graph (424 boxes at Modules: cost 426, ~280 ms a run). Real PR
   // graphs stay under 300 and keep every option set. Above that a Map layout tries the first two (above 900, the first
-  // only), and warm() leaves the level for when it is asked for. Tour lays out per container and stays cheap (~0.3 s at
-  // 1,100 boxes), so only very big Tour levels are left out of warm().
+  // only), and warm() leaves the level for when it is asked for.
   const MAP_VARIANT_BUDGET = 300;
   const MAP_ONE_VARIANT = 900;
   const WARM_MAP_BUDGET = 300;
-  const WARM_TOUR_BUDGET = 4000;
-  // Spacing must be set on every compound node: ELK does not inherit it from the root. Wider than Blueprint's so Tour's
+  // Spacing must be set on every compound node: ELK does not inherit it from the root. Wider than Blueprint's so the
   // cards and cross-service pipes fit.
   const MAP_SPACING = {
     "elk.spacing.nodeNode": "14",
@@ -596,8 +436,9 @@
   }
   async function computeMapLayout(proj) {
     const t0 = performance.now();
-    // Keep whichever option set fits the stage at the largest zoom; left-to-right wins unless another is 5% better.
-    const vp = viewport("map");
+    // Keep whichever option set fits the stage at the largest zoom; left-to-right wins unless another is 5% better. The
+    // stage is measured without the story rail, so turning the tour on or off never changes the Map's layout.
+    const vp = viewport("map", true);
     const fitK = (r) => Math.min(vp.uw / (r.width || 1), vp.uh / (r.height || 1));
     let best = null;
     const tried = [];
@@ -619,7 +460,7 @@
     let res = best ? best.res : null;
     let built = best ? best.built : null;
     if (!res) {
-      // Last resort: lay the boxes out without edges; the connections are then drawn as Tour's curves, without routes.
+      // Last resort: lay the boxes out without edges; the connections are then drawn as curves, without routes.
       console.warn(`Map: ELK could not lay out ${layoutKey(proj.st)} with edges; boxes were laid out alone and connections drawn as curves.`);
       built = mapGraph(proj, mapOptions({}));
       built.graph.edges = [];
@@ -657,7 +498,7 @@
       edges,
       bounds: { x: 0, y: 0, w: res.width || 100, h: res.height || 100 },
     });
-    const curves = unrouted.length ? tourEdgeGeometry(unrouted, (id) => rects.get(id)) : new Map();
+    const curves = unrouted.length ? curveEdgeGeometry(unrouted, (id) => rects.get(id)) : new Map();
     lay.geo = new Map(edges.map((e) => [e.id, routes.has(e.id) ? polyGeometry(e, routes.get(e.id)) : curves.get(e.id)]));
     lay.liveGeo = null; // ELK routes do not follow a morph: edges fade out and come back when the boxes land
     lay.ms = performance.now() - t0;
@@ -671,7 +512,7 @@
     lay.fill = cardArea / Math.max(1, lay.bounds.w * lay.bounds.h);
     return lay;
   }
-  /** ELK's orthogonal route as Tour-style geometry: rounded corners, the line stopping where Tour's arrowhead starts. */
+  /** ELK's orthogonal route as edge geometry: rounded corners, the line stopping where the arrowhead starts. */
   function polyGeometry(e, pts) {
     const alen = e.remote ? 12.5 : 10;
     const n = pts.length;
@@ -737,7 +578,12 @@
   const isMore = (id) => typeof id === "string" && id.startsWith(MORE_PREFIX);
   const COL_PITCH = LC.BOX_W + LC.COL_GAP;
   const ROW_PITCH = LC.BOX_H + LC.ROW_GAP;
+  // Lanes' pinned lane headers: 240px wide; on a narrow stage (the tour's rail beside the side panel on a small window)
+  // 160px with titles only, so the board keeps room. The stylesheet's container query on .stage uses the same width.
   const LRAIL_W = 240;
+  const LRAIL_NARROW_W = 160;
+  const NARROW_STAGE = 700;
+  const lrailW = (stageW) => (stageW < NARROW_STAGE ? LRAIL_NARROW_W : LRAIL_W);
   const laneDefs = model.concepts
     .filter((c) => c.id !== "all")
     .map((c, i) => ({ key: c.id, label: c.label, description: c.description, idx: i, concept: true }));
@@ -1185,7 +1031,7 @@
     }
     return geo;
   }
-  /** Lanes' edge shapes (horizontal S-curves, channel routes along lane borders, loops back) with Tour's arrowheads. */
+  /** Lanes' edge shapes (horizontal S-curves, channel routes along lane borders, loops back) with the shared arrowheads. */
   function laneGeo(g, ra, rb, bandFn) {
     const alen = g.e.remote ? 12.5 : 10;
     const y1 = ra.y + ra.h * g.fa;
@@ -1240,8 +1086,9 @@
 
   // ---------- edge geometry shared by every layout: cubic segments + an arrowhead (tip, direction, length) ----------
   const NORM = { l: { x: -1, y: 0 }, r: { x: 1, y: 0 }, t: { x: 0, y: -1 }, b: { x: 0, y: 1 } };
-  /** Tour: side ports spread along each box side, one cubic curve per edge. */
-  function tourEdgeGeometry(edges, rectOf) {
+  /** Curves between boxes (Map's connections ELK could not route): side ports spread along each box side, one cubic
+   *  curve per edge. */
+  function curveEdgeGeometry(edges, rectOf) {
     const geo = new Map();
     const ends = new Map();
     const addEnd = (id, side, item) => {
@@ -1512,7 +1359,7 @@
       : `<tspan x="${x0}" y="${h / 2 - 10.5}">${esc(lines[0])}</tspan><tspan x="${x0}" y="${h / 2 + 10.5}">${esc(lines[1])}</tspan>`;
   }
   const badgeSvg = (n, x, y, r) => `<g class="badge" transform="translate(${x},${y})"><circle r="${r}"/><text>${glyph(n.status)}</text></g>`;
-  /** Tour's card (Tour and Map): icon, label, kind · files · lines, status badge; a bigger label when zoomed out. */
+  /** Map's card: icon, label, kind · files · lines, status badge; a bigger label when zoomed out. */
   function stdCardInner(n, d) {
     const { w, h, big } = d;
     const lbl = fitText(n.label, big ? F.lblBig : F.lbl, w - 58 - 32);
@@ -1545,7 +1392,7 @@
     if (removed) parts.push(`<tspan class="r">−${removed}</tspan>`);
     return parts.join(" ");
   }
-  /** Lanes' box in Tour's card style: breadcrumb (where it lives, since lanes drop the nesting), label, kind or home lane, lines. */
+  /** Lanes' box in Map's card style: breadcrumb (where it lives, since lanes drop the nesting), label, kind or home lane, lines. */
   function laneCardInner(n, d) {
     const { w, h } = d;
     const crumb = crumbText(n, w - 46 - 32);
@@ -1865,7 +1712,7 @@
   }
 
   // ---------- stage failures (.empty-stage) and filters that leave nothing to show (.empty-filter) ----------
-  const NO_ENGINE = "The layout engine is missing, so Map and Tour cannot be drawn. Lanes does not need it.";
+  const NO_ENGINE = "The layout engine is missing, so the Map cannot be drawn. Lanes does not need it.";
   /** Show a real failure on the stage. The first render failing marks the page data-ready="error". */
   function failStage(msg) {
     clearScene();
@@ -1932,6 +1779,11 @@
     } else if (what === "hide") {
       S.hideOthers = false;
       afterMapFilter();
+    } else if (what === "map") {
+      // A story step's boxes that the Map's filters removed: both filters that remove boxes go off.
+      S.changedOnly = false;
+      S.hideOthers = false;
+      afterMapFilter();
     }
   }
   /** Boxes standing for nodes on the stage now (Lanes' "+N" markers are not boxes). */
@@ -1942,7 +1794,7 @@
   }
 
   let trans = null;
-  const MODE_DUR = { tour: 720, map: 440, lanes: 460, patterns: 0, migration: 0 };
+  const MODE_DUR = { map: 440, lanes: 460, patterns: 0, migration: 0 };
   /** Empty the stage (a mode switch starts a fresh scene; the cards fade in where the new layout puts them). */
   function clearScene() {
     if (trans) trans.finish();
@@ -2137,12 +1989,7 @@
     });
   }
 
-  // ---------- emphasis: each mode keeps its own fading rules, drawn with Tour's cards, frames and edges ----------
-  function crosses(e, id) {
-    const a = model.isDescendantOrSelf(e.from, id);
-    const b = model.isDescendantOrSelf(e.to, id);
-    return a !== b;
-  }
+  // ---------- emphasis: each mode keeps its own fading rules, drawn with the same cards, frames and edges ----------
   function setOp(g, op) {
     g._em.style.opacity = op >= 0.999 ? "" : op.toFixed(3);
     if (g._topEm) g._topEm.style.opacity = g._em.style.opacity;
@@ -2156,13 +2003,23 @@
     L.classList.toggle("amb", state === "amb");
     if (!state) L.classList.remove("nofit");
   }
-  /** The drawn box (card or frame) that stands for a node: itself or its nearest drawn ancestor. */
-  function drawnRep(id) {
+  /** The box among `has` that stands for a node: itself, else (with repeats stacked) its stack, else its nearest
+   *  ancestor in `has`. A stacked file's stack is not among its ancestors, so it is tried first. */
+  function repIn(has, id, stacked) {
     if (!id || !model.nodes.has(id)) return null;
-    if (scene.cards.has(id) || scene.frames.has(id)) return id;
-    const anc = model.node(id).ancestors;
-    for (let i = anc.length - 1; i >= 0; i--) if (scene.cards.has(anc[i]) || scene.frames.has(anc[i])) return anc[i];
-    return null;
+    const climb = (x) => {
+      if (has(x)) return x;
+      const anc = model.node(x).ancestors;
+      for (let i = anc.length - 1; i >= 0; i--) if (has(anc[i])) return anc[i];
+      return null;
+    };
+    const s = stacked ? model.stackOf(id) : null;
+    return (s && climb(s)) || climb(id);
+  }
+  /** The drawn box (card or frame) that stands for a node: itself, its stack or its nearest drawn ancestor. */
+  function drawnRep(id) {
+    const lay = scene.layout;
+    return repIn((x) => scene.cards.has(x) || scene.frames.has(x), id, !!(lay && lay.stacked));
   }
   /** Lanes: the boxes that stand for a node (itself, its representative, or the visible parts of a container). */
   function itemsForNode(id, lay = scene.layout) {
@@ -2193,161 +2050,76 @@
   function restyle() {
     const lay = scene.layout;
     if (!lay || isAlt()) return;
-    if (lay.mode === "tour") restyleTour(lay);
-    else if (lay.mode === "map") restyleMap(lay);
+    if (lay.mode === "map") restyleMap(lay);
     else restyleLanes(lay);
     placeShownLabels();
     queueMinimap();
     updateEmptyFilter();
   }
 
-  // Tour: story steps focus their boxes; hover and selection light connections; the concept lens fades the rest.
-  function stepSets(v, st) {
+  // The tour: a story step lights its boxes in whichever view is drawn (Map or Lanes), by that view's own rules below.
+  /** Is the story rail showing: the tour is on and the view draws a diagram (Map or Lanes)? */
+  const tourShown = () => S.tour && !isAlt();
+  /** The step whose boxes the diagram emphasises now: a highlight while the tour shows, else null. */
+  function activeStep() {
+    const st = STEPS[S.step];
+    return tourShown() && st.type === "highlight" ? st : null;
+  }
+  /** Does the tour place the camera after a relayout: at a highlight (framed) or The full picture (fitted)? At Overview
+   *  each view keeps its own rules (frameStep would only send it home). */
+  const tourFrames = () => tourShown() && STEPS[S.step].type !== "overview";
+  /** What a highlight step lights in a layout, worked out once per layout and step. */
+  function stepSetsFor(lay, st) {
+    if (!lay.stepSets) lay.stepSets = new Map();
+    if (!lay.stepSets.has(st.n)) lay.stepSets.set(st.n, lay.mode === "map" ? mapStepSets(lay, st) : lanesStepSets(lay, st));
+    return lay.stepSets.get(st.n);
+  }
+  /** Map: `top` is the drawn box of each of the step's nodes (what the camera frames and the name tags name): the node's
+   *  own box, its stack, or the box it is folded into. `focus` adds what a frame among them holds when the step names
+   *  that frame's node; a frame drawn only because a filter removed the node inside it lights alone. `near` is one
+   *  connection away (with what a near frame holds). Also the connections among the focus and to its neighbours, and
+   *  the frames around each set. Empty when the Map's filters removed every box of the step. */
+  function mapStepSets(lay, st) {
+    const drawn = [...lay.rects.keys()];
+    const add = (set, id) => {
+      set.add(id);
+      if (lay.frameSet.has(id)) for (const k of drawn) if (model.isDescendantOrSelf(k, id)) set.add(k);
+    };
     const focus = new Set();
     const top = [];
     for (const id of st.nodeIds) {
-      const r = v.rep(id);
-      if (!r) continue;
-      if (!top.includes(r)) top.push(r);
-      focus.add(r);
-      if (v.isContainer.has(r)) for (const d of model.descendants(r)) if (v.visible.has(d.id)) focus.add(d.id);
+      const rep = repIn((x) => lay.rects.has(x), id, !!lay.stacked);
+      if (!rep) continue;
+      if (!top.includes(rep)) top.push(rep);
+      // The frame of an ancestor stands in for a node the filters removed: its other boxes are not the step's.
+      if (rep === id || !lay.frameSet.has(rep)) add(focus, rep);
+      else focus.add(rep);
     }
     const near = new Set();
     const focusEdges = new Set();
     const nearEdges = new Set();
-    for (const e of v.edges) {
+    for (const e of lay.edges) {
       const a = focus.has(e.from);
       const b = focus.has(e.to);
       if (a && b) focusEdges.add(e.id);
       else if (a || b) {
         nearEdges.add(e.id);
-        near.add(a ? e.to : e.from);
+        add(near, a ? e.to : e.from);
       }
     }
-    const frameFocus = new Set();
-    for (const id of focus) for (const anc of model.node(id).ancestors) frameFocus.add(anc);
-    const frameNear = new Set();
-    for (const id of near) {
-      for (const anc of model.node(id).ancestors) frameNear.add(anc);
-      if (v.isContainer.has(id)) for (const d of model.descendants(id)) if (v.visible.has(d.id)) near.add(d.id);
-    }
-    return { focus, top, near, focusEdges, nearEdges, frameFocus, frameNear };
+    const around = (ids) => new Set([...ids].flatMap((id) => model.node(id).ancestors));
+    return { top, focus, near, focusEdges, nearEdges, frameFocus: around(focus), frameNear: around(near) };
   }
-  function hoverSets(v) {
-    if (S.hoverEdge) {
-      const e = v.emap.get(S.hoverEdge);
-      if (!e) return null;
-      return { nodes: new Set([e.from, e.to]), edges: new Set([e.id]) };
-    }
-    if (!S.hover) return null;
-    const id = S.hover;
-    const nodes = new Set([id]);
-    const edges = new Set();
-    const isC = v.isContainer.has(id);
-    for (const e of v.edges) {
-      if (e.from === id || e.to === id || (isC && crosses(e, id))) {
-        edges.add(e.id);
-        nodes.add(e.from);
-        nodes.add(e.to);
-      }
-    }
-    return { nodes, edges };
-  }
-  function restyleTour(lay) {
-    const v = getView(S.level, S.concept);
-    const st = STEPS[S.step];
-    const E = st.type === "highlight" ? stepSets(v, st) : null;
-    const H = hoverSets(v);
-    const selRep = S.selected ? v.rep(S.selected) : null;
-    const nearLabels = E ? E.focusEdges.size + E.nearEdges.size <= 8 : false;
-
-    for (const [id, g] of scene.cards) {
-      const n = model.node(id);
-      const cs = v.state.get(id) || "none";
-      let op = cs === "match" ? 1 : cs === "context" ? 0.5 : 0.09;
-      let focus = false;
-      if (E) {
-        if (E.focus.has(id)) {
-          focus = true;
-          if (cs === "none") op = 0.32;
-        } else if (E.near.has(id)) op *= 0.82;
-        else op *= 0.14;
-      } else if (st.type === "overview" && !n.changedDeep) op *= 0.62;
-      if (H) {
-        if (H.nodes.has(id)) op = Math.max(op, 0.96);
-        else op *= 0.6;
-      }
-      if (id === selRep) op = Math.max(op, 0.92);
-      setOp(g, op);
-      g.classList.toggle("is-focus", focus);
-      g.classList.toggle("is-sel", id === selRep);
-      g.classList.toggle("is-hot", !!H && H.nodes.has(id) && (S.hover === id || !!S.hoverEdge));
-    }
-    for (const [id, g] of scene.frames) {
-      const cs = v.state.get(id) || "none";
-      let op = cs === "none" ? 0.3 : 1;
-      let focus = false;
-      if (E) {
-        if (E.focus.has(id) && E.top.includes(id)) focus = true;
-        if (E.focus.has(id) || E.frameFocus.has(id)) op *= 1;
-        else if (E.near.has(id) || E.frameNear.has(id)) op *= 0.8;
-        else op *= 0.38;
-      }
-      if (H && !H.nodes.has(id) && S.hover !== id) op *= 0.85;
-      setOp(g, op);
-      g.classList.toggle("is-focus", focus);
-      g.classList.toggle("is-sel", id === selRep);
-      g.classList.toggle("is-hot", S.hover === id);
-    }
-    syncMapLabelOpacity();
-    const everythingLabels = st.type === "everything";
-    for (const [id, g] of scene.edges) {
-      const e = v.emap.get(id);
-      if (!e) continue;
-      let op = e.matched ? 1 : 0.06;
-      let lab = false;
-      if (E) {
-        if (E.focusEdges.has(id)) lab = true;
-        else if (E.nearEdges.has(id)) {
-          op *= 0.5;
-          lab = nearLabels;
-        } else op *= 0.07;
-      } else if (st.type === "overview") op *= 0.55;
-      else if (everythingLabels) lab = e.remote;
-      const hot = !!H && H.edges.has(id);
-      if (H) {
-        if (hot) {
-          op = Math.max(op, 1);
-          lab = true;
-        } else op *= 0.45;
-      }
-      const selHot = selRep && (e.from === selRep || e.to === selRep || (v.isContainer.has(selRep) && crosses(e, selRep)));
-      if (selHot) {
-        op = Math.max(op, 0.85);
-        lab = true;
-      }
-      if (!e.matched && !hot) lab = false;
-      setOp(g, op);
-      g.classList.toggle("is-hot", hot);
-      g.classList.remove("is-sel", "gone");
-      setLabelState(id, lab ? (hot || (E && E.focusEdges.has(id)) ? "prio" : "on") : "");
-    }
-    // Name tags for what the camera is about: the step's boxes, or the concept's matches outside a story step.
-    let tagIds = E ? E.top : [];
-    if (!E && S.concept !== "all") {
-      const m = v.leaves.filter((n) => v.state.get(n.id) === "match").map((n) => n.id);
-      if (m.length <= 14) tagIds = m;
-    }
-    const tagKey = `${S.level}|${S.step}|${S.concept}|${tagIds.join(",")}`;
-    if (tagKey !== lastTagKey) {
-      lastTagKey = tagKey;
-      buildFocusTags(tagIds);
-      updateMapLabels();
-    }
+  /** Lanes: the boxes standing for the step's nodes (see itemsForNode). */
+  function lanesStepSets(lay, st) {
+    const focus = new Set(st.nodeIds.flatMap((id) => itemsForNode(id, lay)));
+    return { top: [...focus], focus };
   }
 
   // Map (Blueprint): the concept lens fades boxes while the layout stays put; hovering a box or connection isolates it and
-  // its neighbours (ancestors half-lit); a selection keeps them lit and dims the rest more gently.
+  // its neighbours (ancestors half-lit); a selection keeps them lit and dims the rest more gently. At a story step its
+  // boxes keep full strength and a focus ring, their neighbours stay readable and the rest fades (frames less, so the
+  // map's structure still reads); a selection made during the step lights up on top of that.
   function restyleMap(lay) {
     const v = getView(lay.level, S.concept, !S.changedOnly, !!lay.stacked);
     const hoverId = S.hover && (scene.cards.has(S.hover) || scene.frames.has(S.hover)) ? S.hover : null;
@@ -2355,6 +2127,10 @@
     const sel = drawnRep(S.selected);
     const selEdge = S.edgeSel && scene.edges.has(S.edgeSel) ? S.edgeSel : null;
     const mode = hoverId || hoverEdge ? "hover" : sel || selEdge ? "sel" : "";
+    const step = activeStep();
+    // A step whose boxes the filters all removed fades nothing: the map keeps its normal look (the rail says why).
+    const E0 = step ? stepSetsFor(lay, step) : null;
+    const E = E0 && E0.top.length ? E0 : null;
     const hlN = new Set();
     const hlE = new Set();
     const anc = new Set();
@@ -2378,51 +2154,78 @@
       hlN.add(e.to);
     }
     for (const id of hlN) for (const a of model.node(id).ancestors) if (!hlN.has(a)) anc.add(a);
-    const nodeOp = (id) => {
+    /** A box's strength at the story step, from its strength under the concept lens. */
+    const stepOp = (id, base, frame) => {
+      if (E.focus.has(id)) return base < 0.5 ? 0.32 : 1;
+      if (frame && E.frameFocus.has(id)) return base;
+      if (E.near.has(id) || (frame && E.frameNear.has(id))) return (frame ? 0.8 : 0.75) * base;
+      return (frame ? 0.38 : 0.14) * base;
+    };
+    const nodeOp = (id, frame) => {
       const st = v.state.get(id) || "match";
       const base = st === "match" ? 1 : st === "context" ? 0.5 : 0.12;
       if (mode === "hover") return hlN.has(id) ? 1 : anc.has(id) ? 0.6 : 0.14;
-      if (mode === "sel") return hlN.has(id) ? 1 : anc.has(id) ? base : st === "none" ? 0.1 : 0.5;
-      return base;
+      const lit = E ? stepOp(id, base, frame) : base;
+      if (mode === "sel") return hlN.has(id) ? 1 : anc.has(id) ? Math.max(base, lit) : E ? lit : st === "none" ? 0.1 : 0.5;
+      return lit;
     };
     for (const [id, g] of scene.cards) {
-      setOp(g, nodeOp(id));
+      setOp(g, nodeOp(id, false));
       g.classList.toggle("is-sel", id === sel);
       g.classList.toggle("is-hot", mode === "hover" && hlN.has(id) && (hoverId === id || !!hoverEdge));
-      g.classList.remove("is-focus");
+      g.classList.toggle("is-focus", !!E && E.focus.has(id));
     }
     for (const [id, g] of scene.frames) {
-      setOp(g, nodeOp(id));
+      setOp(g, nodeOp(id, true));
       g.classList.toggle("is-sel", id === sel);
       g.classList.toggle("is-hot", hoverId === id);
-      g.classList.remove("is-focus");
+      g.classList.toggle("is-focus", !!E && E.top.includes(id));
       if (g._top) g._top.classList.toggle("is-hot", hoverId === id);
     }
     syncMapLabelOpacity();
     for (const [id, g] of scene.edges) {
       const e = v.emap.get(id) || lay.edgeMap.get(id);
       const on = hlE.has(id);
+      const inStep = !!E && E.focusEdges.has(id);
+      const byStep = !!E && E.nearEdges.has(id);
       let op = e.matched ? 1 : 0.07;
       if (mode === "hover") op = on ? 1 : 0.12;
-      else if (mode === "sel") op = on ? 1 : e.matched ? 0.3 : 0.07;
+      else {
+        if (E) op *= inStep ? 1 : byStep ? 0.5 : 0.07;
+        if (mode === "sel") op = on ? 1 : E ? op : e.matched ? 0.3 : 0.07;
+      }
       setOp(g, op);
       g.classList.toggle("is-hot", on && mode === "hover");
       g.classList.toggle("is-sel", id === selEdge);
       g.classList.remove("gone");
-      // Full labels while hovering (or for a selected connection); otherwise short tags for cross-service and merged edges.
+      // Full labels while hovering, for a selected connection and for the step's own connections; otherwise short tags
+      // for cross-service and merged edges (at a step, only on the connections it touches).
       let lab = "";
       if (on && ((mode === "hover" && hlE.size <= 14) || id === focusEdge)) lab = "prio";
-      else if ((e.remote || e.count > 1) && (mode ? on : e.matched)) lab = "amb";
+      else if (inStep && mode !== "hover" && e.matched) lab = "prio";
+      else if ((e.remote || e.count > 1) && (mode ? on : E ? inStep || byStep : e.matched)) lab = "amb";
       setLabelState(id, lab);
+    }
+    // Zoomed out, the step's boxes get name tags above the Map's own.
+    const tags = E ? E.top : [];
+    const tagKey = `${lay.key}|${tags.join(",")}`;
+    if (tagKey !== lastTagKey) {
+      lastTagKey = tagKey;
+      buildFocusTags(tags);
+      updateMapLabels();
     }
   }
 
-  // Lanes: hovering a box, connection or story step dims everything else hard; a selection dims softly. Edges outside the
-  // focused lane are hidden unless they light up.
+  // Lanes: hovering a box or connection dims everything else hard; a selection dims softly. At a story step its boxes
+  // stay lit with a focus ring and the rest dims hard; a selection made during the step lights up as well. Edges outside
+  // the focused lane are hidden unless they light up.
   function restyleLanes(lay) {
     const lg = lay.lg;
     const view = lay.view;
     const at = lg.at; // an end folded into a "+N" marker is lit through the marker
+    const step = activeStep();
+    const story0 = step ? stepSetsFor(lay, step).focus : null;
+    const story = story0 && story0.size ? story0 : null;
     let focusIds = [];
     let mode = null;
     const selIds = new Set(S.edgeSel ? [] : itemsForNode(S.selected, lay));
@@ -2434,8 +2237,8 @@
     } else if (S.hover) {
       focusIds = itemsForNode(S.hover, lay);
       mode = "hover";
-    } else if (S.story) {
-      focusIds = [...new Set(S.story.flatMap((id) => itemsForNode(id, lay)))];
+    } else if (story) {
+      focusIds = [...story];
       mode = "story";
     } else if (selEdge) {
       focusIds = [at(selEdge.a.id), at(selEdge.b.id)];
@@ -2453,7 +2256,8 @@
       let h;
       if (mode === "edge") h = g.e.id === S.hoverEdge;
       else if (mode === "edge-sel") h = g === selEdge;
-      else if (mode === "story") h = fset.has(a) && fset.has(b);
+      // the step's own connections, and those of a selection made during the step
+      else if (mode === "story") h = (fset.has(a) && fset.has(b)) || g === selEdge || selIds.has(a) || selIds.has(b);
       else h = fset.has(a) || fset.has(b);
       if (h) {
         hot.add(g.e.id);
@@ -2475,7 +2279,7 @@
       setOp(c, sk * dk);
       c.classList.toggle("is-hot", fset.has(id) && (mode === "hover" || mode === "edge"));
       c.classList.toggle("is-sel", selIds.has(id));
-      c.classList.toggle("is-focus", mode === "story" && fset.has(id));
+      c.classList.toggle("is-focus", !!story && story.has(id));
     }
     const shownText = new Set();
     for (const [id, g] of scene.edges) {
@@ -2503,23 +2307,23 @@
 
   // ---------- camera (one pan/zoom camera for every mode) ----------
   const cam = { cx: 0, cy: 0, k: 1 };
-  let userCam = false; // Map: the user moved the camera, so a window resize keeps it instead of refitting
+  // The user moved the camera (Map, or any view on the tour), so a stage resize keeps it instead of refitting the view
+  // or reframing the story step.
+  let userCam = false;
   const dotPattern = document.getElementById("dots");
-  // Stage area each mode frames into: Tour keeps clear of its transport bar, Map of its filter bar, Lanes of its lane headers.
-  const INSETS = { tour: { t: 70, b: 56, l: 20, r: 40 }, map: { t: 70, b: 28, l: 24, r: 64 }, lanes: { t: 0, b: 0, l: LRAIL_W, r: 0 } };
+  // Stage area each mode frames into: Map keeps clear of its filter bar, Lanes of its lane headers.
+  const INSETS = { map: { t: 70, b: 28, l: 24, r: 64 }, lanes: { t: 0, b: 0, l: LRAIL_W, r: 0 } };
   INSETS.patterns = INSETS.migration = INSETS.map; // the change-analysis modes draw no scene; their geometry is the Map's
-  const K_RANGE = { tour: [0.06, 3], map: [0.06, 3], lanes: [0.45, 1.4], patterns: [0.06, 3], migration: [0.06, 3] };
+  const K_RANGE = { map: [0.06, 3], lanes: [0.45, 1.4], patterns: [0.06, 3], migration: [0.06, 3] };
   const kClamp = (k, mode = S.mode) => clamp(k, K_RANGE[mode][0], K_RANGE[mode][1]);
-  /** The story rail's width in Tour: the viewer's dragged width, or the stylesheet default. */
-  const tourRailW = () => rail.chosen ?? (window.innerWidth <= 1400 ? 310 : 350);
-  /** Stage geometry for a mode; for another mode than the current one, the story rail is added or removed. */
-  function viewport(mode = S.mode) {
+  /** The story rail's width now (0 while it is hidden). */
+  const railW = () => (tourShown() ? $("#rail").getBoundingClientRect().width : 0);
+  /** Stage geometry for a mode. `bare`: as if the story rail were closed (the Map is laid out for that stage). */
+  function viewport(mode = S.mode, bare = false) {
     const r = svgRoot.getBoundingClientRect();
-    let w = r.width || 800;
+    const w = (r.width || 800) + (bare ? railW() : 0);
     const h = r.height || 600;
-    if (mode === "tour" && S.mode !== "tour") w -= tourRailW();
-    else if (mode !== "tour" && S.mode === "tour") w += tourRailW();
-    const ins = INSETS[mode];
+    const ins = mode === "lanes" ? { ...INSETS.lanes, l: lrailW(r.width || 800) } : INSETS[mode];
     const uw = Math.max(120, w - ins.l - ins.r);
     const uh = Math.max(120, h - ins.t - ins.b);
     return { w, h, uw, uh, ox: ins.l + uw / 2, oy: ins.t + uh / 2, left: r.left, top: r.top, ins };
@@ -2602,22 +2406,32 @@
     if (opMap <= 0 && (opTag <= 0 || !focusTags.length)) return;
     vp = vp || viewport();
     const placed = [];
+    // The step's tags stay on the stage (clear of the rail beside it) and off the Overview minimap.
+    const lay = scene.layout;
+    const kr = opTag > 0 && focusTags.length && lay && lay.mode === "map" && !camShowsAll(cam, lay, vp) ? cachedMinimapRect(lay, vp) : null;
     for (const it of focusTags) {
       const r = it.rect;
       const sx = vp.ox + (r.x - cam.cx) * k;
       const sy = vp.oy + (r.y - cam.cy) * k;
       const w = Math.min(it.w, 240);
       it.el.style.maxWidth = "240px";
-      const x = it.frame ? sx + 6 : sx + (r.w * k) / 2 - w / 2;
-      const y = it.frame ? sy + 6 : sy - it.h - 4;
+      let x = clamp(it.frame ? sx + 6 : sx + (r.w * k) / 2 - w / 2, 8, Math.max(8, vp.w - w - 8));
+      const y = clamp(it.frame ? sy + 6 : sy - it.h - 4, 8, Math.max(8, vp.h - it.h - 8));
+      // A box off the stage has no tag (a clamped one would point nowhere).
+      let off = !(sx + r.w * k > 0 && sx < vp.w && sy + r.h * k > 0 && sy < vp.h);
+      if (!off && kr && overlapArea({ x, y, w, h: it.h }, kr) > 0) {
+        if (kr.x + kr.w + 6 + w <= vp.w - 8) x = kr.x + kr.w + 6;
+        else off = true;
+      }
       const box = { x: x - 2, y: y - 2, w: w + 4, h: it.h + 4 };
-      const hit = placed.some((b) => overlapArea(box, b) > 0);
+      const hit = off || placed.some((b) => overlapArea(box, b) > 0);
       it.el.classList.toggle("hide", hit || opTag <= 0);
       it.el.style.opacity = opTag.toFixed(2);
-      if (!hit) placed.push(box);
+      if (!hit && opTag > 0) placed.push(box);
       it.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
     }
-    if (scene.layout && scene.layout.mode === "map") return placeMapNameTags(vp, opMap);
+    // The Map's own name tags keep off the step's.
+    if (lay && lay.mode === "map") return placeMapNameTags(vp, opMap, placed);
     for (const it of mapItems) {
       if (opMap <= 0) {
         it.el.classList.add("hide");
@@ -2645,7 +2459,7 @@
   /** Map: zoomed-out name tags never cover another box or another tag (as Blueprint's overlays). A frame's tag sits in the
    *  frame's header strip, shrunk to fit it (down to 0.7×), or else straddles the frame's top edge; a box's tag sits on that
    *  box. Outer frames are placed first; a tag with no free spot is skipped. */
-  function placeMapNameTags(vp, opMap) {
+  function placeMapNameTags(vp, opMap, reserved = []) {
     if (opMap <= 0) {
       for (const it of mapItems) it.el.classList.add("hide");
       return;
@@ -2658,7 +2472,7 @@
       const o = g._em.style.opacity;
       if (o === "" || Number(o) >= 0.3) boxes.push({ id, ...toScreen(lay.rects.get(id)) });
     }
-    const placed = [];
+    const placed = [...reserved];
     const free = (b, selfId) => !boxes.some((c) => c.id !== selfId && overlapArea(b, c) > 0) && !placed.some((p) => overlapArea(b, p) > 0);
     for (const it of mapItems) {
       const s = toScreen(it.rect);
@@ -2725,27 +2539,86 @@
     }
     return x0 === Infinity ? null : { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
-  function stepTarget() {
-    const lay = scene.layout;
-    const v = getView(S.level, S.concept);
-    const st = STEPS[S.step];
-    if (st.type === "highlight") {
-      const E = stepSets(v, st);
-      const fb = boxOf(E.top, lay);
-      if (fb) {
-        const t1 = fitTarget(fb, 1.05, 30);
-        const near = [...E.near].filter((id) => lay.rects.has(id) && (!v.isContainer.has(id) || lay.rects.get(id).w * lay.rects.get(id).h < fb.w * fb.h * 2));
-        const ub = boxOf([...E.top, ...near], lay);
-        const t2 = ub ? fitTarget(ub, 1.05, 24) : t1;
-        return keepInBounds(t2.k >= Math.min(t1.k, 0.95) * 0.9 ? t2 : t1, fb, lay.bounds);
-      }
+  /** The camera for a highlight step in the drawn view, or null when none of its boxes is drawn. Map frames the step's
+   *  boxes, with their neighbours when that keeps a readable zoom, clear of the filter bar and of the Overview minimap;
+   *  Lanes scrolls to them (see lanesShowMost). */
+  function stepTarget(lay, st) {
+    const E = stepSetsFor(lay, st);
+    const fb = boxOf(E.top, lay);
+    if (!fb) return null;
+    if (lay.mode === "lanes") return lanesShowMost(E.top.map((id) => lay.rects.get(id)).filter(Boolean));
+    const t1 = fitTarget(fb, 1.05, 30);
+    const big = (id) => lay.frameSet.has(id) && lay.rects.get(id).w * lay.rects.get(id).h >= fb.w * fb.h * 2;
+    const ub = boxOf([...E.top, ...[...E.near].filter((id) => !big(id))], lay);
+    const t2 = ub ? fitTarget(ub, 1.05, 24) : t1;
+    return clearOfMinimap(keepInBounds(t2.k >= Math.min(t1.k, 0.95) * 0.9 ? t2 : t1, fb, lay.bounds), E.top, fb, lay);
+  }
+  /** Map: where the Overview minimap sits on the stage (stage pixels) for this layout, or null while it cannot show (a
+   *  stage too narrow for it). Its canvas is sized as drawKeyPlan sizes it; the rest is measured from its stylesheet. */
+  function minimapRect(lay, vp) {
+    if (vp.w <= KP_MIN_STAGE || !kp.offsetParent) return null;
+    const B = lay.bounds;
+    const s = Math.min(KP_W / B.w, KP_H / B.h);
+    const head = kp.firstElementChild;
+    const cs = getComputedStyle(kp);
+    const px = (p) => parseFloat(cs[p]) || 0;
+    // The header: its title, the gap, and the widest "in view" figure (empty until the minimap first draws).
+    const pct = $("#kp-pct");
+    const headW = head.firstElementChild.offsetWidth + (parseFloat(getComputedStyle(head).columnGap) || 0) + Math.max(pct.offsetWidth, measure("100% in view", getComputedStyle(pct).font));
+    const w = Math.max(Math.max(40, Math.round(B.w * s)), headW) + px("paddingLeft") + px("paddingRight") + px("borderLeftWidth") + px("borderRightWidth");
+    const h = Math.max(24, Math.round(B.h * s)) + head.offsetHeight + (parseFloat(getComputedStyle(head).marginBottom) || 0) + px("paddingTop") + px("paddingBottom") + px("borderTopWidth") + px("borderBottomWidth");
+    return { x: px("left"), y: vp.h - px("bottom") - h, w, h };
+  }
+  let kpRectMemo = { key: "", r: null };
+  /** minimapRect, measured once per layout and stage size (the name tags ask on every camera frame). */
+  function cachedMinimapRect(lay, vp) {
+    const key = `${lay.key}|${Math.round(vp.w)}|${Math.round(vp.h)}`;
+    if (kpRectMemo.key !== key) kpRectMemo = { key, r: minimapRect(lay, vp) };
+    return kpRectMemo.r;
+  }
+  /** Does a Map camera take in the whole map (so the minimap stays hidden)? As drawKeyPlan decides it. */
+  function camShowsAll(c, lay, vp) {
+    const hw = vp.uw / 2 / c.k;
+    const hh = vp.uh / 2 / c.k;
+    const B = lay.bounds;
+    const tol = 24;
+    return c.cx - hw <= tol && c.cy - hh <= tol && c.cx + hw >= B.w - tol && c.cy + hh >= B.h - tol;
+  }
+  /** Map: keep a step's boxes (`ids`, within `fb`) clear of the Overview minimap in the stage's bottom-left corner, which
+   *  shows whenever the camera leaves part of the map out. Slide the view the least that clears them while every box
+   *  stays in the framing area; failing that, frame them again in the room above or right of the minimap. */
+  function clearOfMinimap(t, ids, fb, lay) {
+    const vp = viewport("map");
+    if (camShowsAll(t, lay, vp)) return t;
+    const kr = cachedMinimapRect(lay, vp);
+    if (!kr) return t;
+    const m = 12;
+    const ob = { x: kr.x - m, y: kr.y - m, w: kr.w + 2 * m, h: kr.h + 2 * m };
+    const rects = ids.map((id) => lay.rects.get(id)).filter(Boolean);
+    const scr = (r, c) => ({ x: vp.ox + (r.x - c.cx) * c.k, y: vp.oy + (r.y - c.cy) * c.k, w: r.w * c.k, h: r.h * c.k });
+    const hit = rects.map((r) => scr(r, t)).filter((b) => overlapArea(b, ob) > 0);
+    if (!hit.length) return t;
+    const L = vp.ins.l, T = vp.ins.t, R = vp.ins.l + vp.uw, Bm = vp.ins.t + vp.uh;
+    const f = scr(fb, t);
+    const moves = [];
+    const dx = Math.max(...hit.map((b) => ob.x + ob.w - b.x)); // the boxes move right, past the minimap
+    if (f.x + f.w + dx <= R) moves.push({ d: dx, c: { cx: t.cx - dx / t.k, cy: t.cy, k: t.k } });
+    const dy = Math.max(...hit.map((b) => b.y + b.h - ob.y)); // the boxes move up, above it
+    if (f.y - dy >= T) moves.push({ d: dy, c: { cx: t.cx, cy: t.cy + dy / t.k, k: t.k } });
+    if (moves.length) return moves.sort((a, b) => a.d - b.d)[0].c;
+    // No slide keeps them all in view: zoom out into the larger free room (above the minimap, or right of it).
+    const pad = 24;
+    const rooms = [
+      { x: L, y: T, w: R - L, h: ob.y - T },
+      { x: ob.x + ob.w, y: T, w: R - ob.x - ob.w, h: Bm - T },
+    ].filter((a) => a.w > 2 * pad && a.h > 2 * pad);
+    let best = null;
+    for (const a of rooms) {
+      const k = clamp(Math.min((a.w - 2 * pad) / Math.max(fb.w, 1), (a.h - 2 * pad) / Math.max(fb.h, 1)), 0.06, 1.05);
+      if (!best || k > best.k) best = { k, sx: a.x + a.w / 2, sy: a.y + a.h / 2 };
     }
-    if (S.concept !== "all") {
-      const ids = v.leaves.filter((n) => v.state.get(n.id) !== "none").map((n) => n.id);
-      const b = boxOf(ids, lay);
-      if (b) return fitTarget(b, 0.95, 40);
-    }
-    return fitTarget(lay.bounds, 1.1, 8);
+    if (!best) return t;
+    return { cx: fb.x + fb.w / 2 - (best.sx - vp.ox) / best.k, cy: fb.y + fb.h / 2 - (best.sy - vp.oy) / best.k, k: best.k };
   }
   // van Wijk & Nuij smooth zoom (as in d3-interpolate's interpolateZoom), p = [cx, cy, width-in-world-units]
   function interpolateZoom(p0, p1) {
@@ -2813,9 +2686,17 @@
     };
     camRaf = requestAnimationFrame(tick);
   }
-  function frameStep(opts) {
-    if (!scene.layout) return;
-    flyTo(stepTarget(), opts);
+  /** The tour's camera for the current step in the drawn view: a highlight frames its boxes, Overview opens the view's
+   *  home camera, The full picture fits the whole diagram. */
+  function frameStep(opts = {}) {
+    const lay = scene.layout;
+    if (!lay || !tourShown()) return;
+    userCam = false;
+    const st = STEPS[S.step];
+    const t = st.type === "highlight" ? stepTarget(lay, st) : null;
+    if (t) flyTo(t, opts.instant || opts.mode ? opts : lay.mode === "lanes" ? { mode: "ease", duration: 520 } : {});
+    else if (st.type === "everything") (lay.mode === "map" ? fitMap : lanesFitWidth)(opts);
+    else viewHome(opts);
   }
   function zoomBy(f) {
     if (S.mode === "pseudo") return psZoom(f > 1 ? 1 : -1);
@@ -2823,20 +2704,11 @@
     stopCam();
     let t = { cx: cam.cx, cy: cam.cy, k: kClamp(cam.k * f) };
     if (S.mode === "lanes") t = lanesClamp(t);
-    if (S.mode === "map") userCam = true;
+    userCam = true;
     flyTo(t, { mode: "ease", duration: 260 });
   }
-  /** Tour: fly to a box (keeping the zoom readable). */
-  function centerOn(id, opts = {}) {
-    const lay = scene.layout;
-    const rid = drawnRep(id);
-    const r = lay && rid && lay.rects.get(rid);
-    if (!r) return;
-    const t = fitTarget(r, 1.15, 90);
-    flyTo({ cx: r.x + r.w / 2, cy: r.y + r.h / 2, k: Math.max(Math.min(cam.k, t.k), Math.min(0.9, t.k)) }, opts.instant ? { instant: true } : {});
-  }
   // Map (Blueprint): fit the whole map; reveal a box only when it is off screen or too small to read.
-  // Readable floor: zoomed out, Tour's cards switch to 19px labels (k < 0.72), which render at ≥ 11.4px from k = 0.6 — the size
+  // Readable floor: zoomed out, the cards switch to 19px labels (k < 0.72), which render at ≥ 11.4px from k = 0.6 — the size
   // a 15px label has at 0.76 — and stay clear of the 0.47 zoom where name tags replace box text.
   const MAP_READ_K = 0.6;
   function fitMap(opts = {}) {
@@ -2902,23 +2774,60 @@
     const vp = viewport("lanes");
     return lanesClamp({ cx: x0 + vp.uw / 2 / k, cy: y0 + vp.uh / 2 / k, k });
   }
-  function lanesFitWidth() {
+  function lanesFitWidth(opts = {}) {
     const lay = scene.layout;
     if (!lay) return;
     const vp = viewport();
     const k = kClamp(Math.min(1, (vp.uw - 8) / lay.bounds.w));
-    flyTo(lanesClamp({ cx: cam.cx, cy: cam.cy, k }), { mode: "ease", duration: 300 });
+    flyTo(lanesClamp({ cx: cam.cx, cy: cam.cy, k }), opts.instant ? { instant: true } : { mode: "ease", duration: 300 });
   }
-  /** Scroll so the focused lane's first boxes are in view. */
+  /** Lanes: the camera that shows a world box with a margin: centred on it at 100% (or closer, when the viewer zoomed
+   *  in), zoomed out only as far as it needs, down to Lanes' floor; along an axis that still does not fit, from its start. */
+  function lanesShow(b) {
+    const vp = viewport("lanes");
+    const m = 40;
+    const k = kClamp(Math.min(Math.max(cam.k, 1), (vp.uw - 2 * m) / Math.max(b.w, 1), (vp.uh - 2 * m) / Math.max(b.h, 1)), "lanes");
+    const axis = (p, len, room) => (len * k <= room - 2 * m + 0.5 ? p + len / 2 : p - m / k + room / 2 / k);
+    return lanesClamp({ cx: axis(b.x, b.w, vp.uw), cy: axis(b.y, b.h, vp.uh), k });
+  }
+  /** Lanes: the camera for a set of boxes (a story step's): lanesShow on all of them when they fit at Lanes' zoom floor;
+   *  otherwise, at that zoom, the window starting just before one of them that holds the most of them whole (the
+   *  earliest such window on a tie). */
+  function lanesShowMost(rects) {
+    if (!rects.length) return null;
+    const x0 = Math.min(...rects.map((r) => r.x));
+    const y0 = Math.min(...rects.map((r) => r.y));
+    const fb = { x: x0, y: y0, w: Math.max(...rects.map((r) => r.x + r.w)) - x0, h: Math.max(...rects.map((r) => r.y + r.h)) - y0 };
+    const t = lanesShow(fb);
+    const vp = viewport("lanes");
+    const m = 40;
+    const fitsX = fb.w * t.k <= vp.uw - 2 * m + 0.5;
+    const fitsY = fb.h * t.k <= vp.uh - 2 * m + 0.5;
+    if (fitsX && fitsY) return t;
+    const vw = vp.uw / t.k;
+    const vh = vp.uh / t.k;
+    let best = null;
+    for (const r of rects) {
+      const c = lanesClamp({ cx: fitsX ? t.cx : r.x - m / t.k + vw / 2, cy: fitsY ? t.cy : r.y - m / t.k + vh / 2, k: t.k });
+      const wx = c.cx - vw / 2;
+      const wy = c.cy - vh / 2;
+      let n = 0;
+      for (const q of rects) if (q.x >= wx - 0.5 && q.y >= wy - 0.5 && q.x + q.w <= wx + vw + 0.5 && q.y + q.h <= wy + vh + 0.5) n++;
+      if (!best || n > best.n || (n === best.n && wx + wy < best.at)) best = { n, at: wx + wy, c };
+    }
+    return best.c;
+  }
+  /** Scroll so the focused lane's first boxes are in view (from `opts.from`, a camera, rather than the current one). */
   function revealLane(key, opts = {}) {
     const lay = scene.layout;
     if (!lay || lay.mode !== "lanes") return;
     const g = lay.lanes.find((l) => l.key === key);
     if (!g) return;
     const vp = viewport();
-    const k = cam.k;
-    let x0 = cam.cx - vp.uw / 2 / k;
-    let y0 = cam.cy - vp.uh / 2 / k;
+    const c = opts.from || cam;
+    const k = c.k;
+    let x0 = c.cx - vp.uw / 2 / k;
+    let y0 = c.cy - vp.uh / 2 / k;
     const vw = vp.uw / k;
     const vh = vp.uh / k;
     const xs = [];
@@ -2950,32 +2859,38 @@
     if (x1 < x0 + m || x2 > x0 + vw - m) x0 = Math.max(0, x1 - Math.max(m, (vw - (x2 - x1)) / 2));
     if (y1 < y0 + m || y2 > y0 + vh - m) y0 = Math.max(0, y1 - Math.max(m, (vh - (y2 - y1)) / 2));
     const t = lanesAt(x0, y0, k);
-    if (Math.abs(t.cx - cam.cx) > 0.5 || Math.abs(t.cy - cam.cy) > 0.5) flyTo(t, opts.instant ? { instant: true } : { mode: "ease", duration: 380 });
-  }
-  /** Where each mode's camera starts: Tour frames the step, Map fits everything, Lanes opens at the top-left at 100%. */
-  function homeCamera(opts = {}) {
-    if (!scene.layout || isAlt()) return;
-    if (S.mode === "tour") flyTo(stepTarget(), opts);
-    else if (S.mode === "map") mapHome(opts);
-    else {
-      flyTo(lanesAt(0, 0, kClamp(1)), { instant: true });
-      if (S.concept !== "all") revealLane(S.concept, { instant: true });
+    if (Math.abs(t.cx - cam.cx) > 0.5 || Math.abs(t.cy - cam.cy) > 0.5) {
+      userCam = true;
+      flyTo(t, opts.instant ? { instant: true } : { mode: "ease", duration: 380 });
     }
   }
-  /** Bring a node's box into view the way the current mode does it. */
+  /** Each view's own home camera: Map's (see mapHome); Lanes' top-left at 100%, scrolled to the focused lane. */
+  function viewHome(opts = {}) {
+    if (!scene.layout || isAlt()) return;
+    if (S.mode === "map") return mapHome(opts);
+    userCam = false;
+    const home = lanesAt(0, 0, kClamp(1));
+    if (S.concept !== "all") revealLane(S.concept, { ...opts, from: home });
+    else flyTo(home, opts.instant ? { instant: true } : { mode: "ease", duration: 420 });
+  }
+  /** Where the camera starts in a view: on the current story step while the tour shows, else at the view's home. */
+  function homeCamera(opts = {}) {
+    if (tourShown()) frameStep(opts);
+    else viewHome(opts);
+  }
+  /** Bring a node's box into view the way the current mode does it; the camera moves only when the box is out of view
+   *  (or, on the Map, too small to read). */
   function bringIntoView(id, opts = {}) {
     if (id && S.mode === "pseudo") return psReveal(id);
     if (!id || !scene.layout || isAlt()) return;
-    if (S.mode === "tour") {
-      const rid = drawnRep(id);
-      const r = rid && scene.layout.rects.get(rid);
-      if (r && (!opts.ifHidden || !rectInView(r))) centerOn(id, opts);
-    } else if (S.mode === "map") revealMap(drawnRep(id), opts);
+    if (S.mode === "map") revealMap(drawnRep(id), opts);
     else scrollToItems(itemsForNode(id), opts);
   }
+  /** F, the zoom panel's fit button and a double-click on the empty stage: frame the story step while the tour shows,
+   *  else fit the view (the whole Map; Lanes' width). */
   function fitAction() {
     if (isAlt()) return;
-    if (S.mode === "tour") frameStep();
+    if (tourShown()) frameStep();
     else if (S.mode === "map") fitMap();
     else lanesFitWidth();
   }
@@ -3071,6 +2986,7 @@
   const kp = $("#kp");
   const kpc = $("#kpc");
   const KP_W = 200, KP_H = 112;
+  const KP_MIN_STAGE = 700; // no minimap on a stage this narrow or narrower
   let kpGeo = null;
   let kpColors = null;
   let kpQueued = false;
@@ -3099,7 +3015,7 @@
     const B = lay.bounds;
     const tol = 24;
     const fits = vx0 <= tol && vy0 <= tol && vx1 >= B.w - tol && vy1 >= B.h - tol;
-    kp.classList.toggle("on", !fits && vp.w > 700);
+    kp.classList.toggle("on", !fits && vp.w > KP_MIN_STAGE);
     if (fits) return;
     if (!kpColors) readKpColors();
     const s = Math.min(KP_W / B.w, KP_H / B.h);
@@ -3244,14 +3160,20 @@
       </div>`;
     $("#sum").addEventListener("click", (e) => e.currentTarget.classList.toggle("open"));
   }
-  /** The views at the top of the side panel: one row each, with a selection that slides between them. */
+  /** The views at the top of the side panel: one row each, with a selection that slides between them; under them the
+   *  tour's switch, a row of the same shape. */
   function renderModeSwitch() {
     $("#modesw").innerHTML =
       `<span class="mind" aria-hidden="true"></span>` +
       MODES.map(
         (m) =>
-          `<button type="button" role="radio" data-mode="${m}" aria-checked="${S.mode === m}" title="${esc(MODE_INFO[m].label)}: ${esc(MODE_INFO[m].hint)} (${MODE_INFO[m].key})">${UIICON[m]}<span class="mrow-l">${esc(MODE_INFO[m].label)}<span class="mrow-h">${esc(MODE_INFO[m].short)}</span></span><kbd>${MODE_INFO[m].key}</kbd></button>`,
+          `<button type="button" role="radio" data-mode="${m}" aria-checked="${S.mode === m}" aria-label="${esc(MODE_INFO[m].label)}" title="${esc(MODE_INFO[m].label)}: ${esc(MODE_INFO[m].hint)} (${MODE_INFO[m].key})">${UIICON[m]}<span class="mrow-l">${esc(MODE_INFO[m].label)}<span class="mrow-h">${esc(MODE_INFO[m].short)}</span></span><kbd aria-hidden="true">${MODE_INFO[m].key}</kbd></button>`,
       ).join("");
+    const sw = $("#tour-sw");
+    sw.title = "Tour: step through the story over the Map or Lanes (T)";
+    sw.setAttribute("aria-label", "Tour");
+    sw.setAttribute("aria-controls", "rail");
+    sw.innerHTML = `${UIICON.tour}<span class="mrow-l">Tour<span class="mrow-h">${HIGHLIGHTS.length ? esc(keyChanges()) : "the story"}</span></span><span class="sw" aria-hidden="true"></span><kbd aria-hidden="true">T</kbd>`;
   }
   function placeModeMarker(animate = true) {
     const b = document.querySelector(`#modesw button[data-mode="${S.mode}"]`);
@@ -3262,7 +3184,7 @@
     m.style.height = `${b.offsetHeight}px`;
   }
 
-  // ---------- resizable panels: the story rail (Tour) and the side panel ----------
+  // ---------- resizable panels: the story rail (the tour, left) and the side panel ----------
   const STAGE_MIN = 420; // stage width each panel leaves beside the other
   /**
    * A grip on a panel's inner edge. The width goes to the CSS custom property `prop` on <main>, clamped to
@@ -3366,27 +3288,27 @@
     key: "pr-change-diagram.dock-width",
     prop: "--dock-w",
     min: DOCK_MIN,
-    max: () => Math.max(DOCK_MIN, Math.min(760, window.innerWidth - (S.mode === "tour" ? tourRailW() : 0) - STAGE_MIN)),
+    max: () => Math.max(DOCK_MIN, Math.min(760, window.innerWidth - railW() - STAGE_MIN)),
     grows: -1,
   });
   const rail = panelResizer({
     grip: "#rail-grip",
     panel: "#rail",
     key: "pr-change-diagram.rail-width",
-    prop: "--rail-set", // not --rail-w, which the stylesheet zeroes outside Tour
+    prop: "--rail-set", // not --rail-w, which the stylesheet zeroes while the tour is hidden
     min: RAIL_MIN,
     max: () => Math.max(RAIL_MIN, Math.min(640, window.innerWidth - $("#dock").getBoundingClientRect().width - STAGE_MIN)),
     grows: 1,
   });
 
-  // ---------- story rail ----------
+  // ---------- story rail (left of the stage while the tour shows) ----------
   function stepNum(st, i) {
     if (st.type === "overview") return UIICON.eye;
     if (st.type === "everything") return UIICON.grid;
     return String(st.n);
   }
+  const keyChanges = () => `${HIGHLIGHTS.length} key change${HIGHLIGHTS.length === 1 ? "" : "s"}`;
   function renderRail() {
-    $("#rail-count").textContent = `${HIGHLIGHTS.length} key change${HIGHLIGHTS.length === 1 ? "" : "s"}`;
     $("#steps").innerHTML = STEPS.map(
       (st, i) => `<li class="step" data-i="${i}">
         <button class="step-head" type="button" data-step="${i}" aria-label="Step ${i + 1} of ${STEPS.length}: ${esc(st.title)}"><span class="num" aria-hidden="true">${stepNum(st, i)}</span><span class="ttl">${esc(st.title)}</span></button>
@@ -3403,25 +3325,55 @@
     const lbl = i === 0 ? "Start the tour" : nx.type === "everything" ? "See the full picture" : `Next: ${nx.title}`;
     return `<button class="btn primary" type="button" data-go="${i + 1}" title="${esc(nx.title)}"><span class="t">${esc(lbl)}</span>${UIICON.next}</button>`;
   }
+  /** The Map's filters that are on, by name (Hide others only counts under a concept lens). */
+  function mapFilterNames({ hiding = false } = {}) {
+    const on = [];
+    if (S.changedOnly) on.push("Changed only");
+    if (S.hideOthers && S.concept !== "all") on.push("Hide others");
+    if (S.stacked && !hiding) on.push("Stack repeats");
+    return on;
+  }
+  const andList = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
   function stepBody(st, i) {
     const v = getView(S.level, S.concept);
     const lvlLabel = P.levelInfo(S.level).label;
+    // Map: what its filters leave drawn (Changed only, Hide others, Stack repeats), for the counts and the step's hints.
+    const proj = S.mode === "map" ? projectMap(S) : null;
+    const leaves = proj ? [...proj.visible].filter((id) => !proj.isContainer.has(id)).map((id) => model.node(id)) : v.leaves;
+    const filters = proj ? mapFilterNames() : [];
+    const filtersHtml = andList(filters.map((f) => `<b>${esc(f)}</b>`));
     let html = "";
     if (st.type === "overview") {
-      const stats = v.stats;
+      const stats = emptyCounts();
+      for (const n of leaves) stats[n.status]++;
       const long = pr.summary.length > 320;
       html += `<p class="desc${long ? " long clamp" : ""}" id="ov-sum">${esc(pr.summary)}</p>${long ? `<button class="linkbtn more-sum" type="button" data-more="1">Read more</button>` : ""}`;
-      html += `<div class="mini-h">At ${esc(lvlLabel.toLowerCase())} detail</div><div class="chips">${P.STATUS_IDS.filter((s) => stats[s]).map((s) => statusChip(s, stats[s], ST[s].label)).join("")}</div>`;
-      html += `<p class="desc" style="font-size:14px;color:var(--muted)">${HIGHLIGHTS.length ? `${HIGHLIGHTS.length} key change${HIGHLIGHTS.length === 1 ? "" : "s"} follow. Unchanged context is faded.` : "Unchanged context is faded."}</p>`;
+      html += `<div class="mini-h">At ${esc(lvlLabel.toLowerCase())} detail${filters.length ? ` · ${esc(filters.join(" · "))}` : ""}</div><div class="chips">${P.STATUS_IDS.filter((s) => stats[s]).map((s) => statusChip(s, stats[s], ST[s].label)).join("")}</div>`;
+      if (HIGHLIGHTS.length) html += `<p class="desc" style="font-size:14px;color:var(--muted)">${keyChanges()} follow, each lit up on the ${S.mode === "lanes" ? "board" : "map"}.</p>`;
     } else if (st.type === "highlight") {
       html += `<p class="desc">${esc(st.description)}</p>`;
+      // Map: the step's nodes whose boxes Changed only or Hide others removed (their box, stack or folding box is
+      // drawn without the filters, not with them). Said first, as the map then lights only what is left.
+      let hidden = [];
+      if (proj) {
+        const vAll = getView(S.level, S.concept, true, S.stacked);
+        hidden = st.nodeIds.filter((id) => {
+          const r = repIn((x) => vAll.visible.has(x), id, S.stacked);
+          return r && !proj.visible.has(r);
+        });
+      }
+      const hiding = mapFilterNames({ hiding: true });
+      if (hidden.length && hiding.length)
+        html += `<div class="hint">${UIICON.info}<div>${hidden.length === st.nodeIds.length ? "This step's boxes are" : `${hidden.length} of this step's ${st.nodeIds.length} boxes are`} hidden by ${andList(hiding.map((f) => `<b>${esc(f)}</b>`))}.<br><button class="linkbtn" type="button" data-clear="map">Show ${hidden.length === 1 ? "it" : "them"} →</button></div></div>`;
       html += inferredNote(st.inferred);
       if (st.nodeIds.length) html += `<div class="chips">${st.nodeIds.map((id) => nodeChip(id)).join("")}</div>`;
       if (st.evidence.length) html += `<div class="mini-h">In the code</div>${evidenceList(st.evidence, 5)}`;
-      const deep = st.nodeIds.filter((id) => !v.visible.has(id));
+      // Nodes drawn inside a box at this level (not those the filters removed: a deeper level would not show them).
+      const deep = st.nodeIds.filter((id) => !v.visible.has(id) && !hidden.includes(id));
+      const repNow = (id) => (proj ? repIn((x) => proj.visible.has(x), id, S.stacked) : v.rep(id));
       if (deep.length) {
-        const need = Math.min(model.maxLevel, Math.max(...st.nodeIds.map((id) => model.node(id).level)));
-        const reps = [...new Set(deep.map((id) => v.rep(id)).filter(Boolean))].map((id) => model.node(id).label);
+        const need = Math.min(model.maxLevel, Math.max(...deep.map((id) => model.node(id).level)));
+        const reps = [...new Set(deep.map(repNow).filter(Boolean))].map((id) => model.node(id).label);
         html += `<div class="hint">${UIICON.info}<div>${deep.length === st.nodeIds.length ? "These" : `${deep.length} of these`} sit inside ${reps
           .slice(0, 3)
           .map((l) => `<b>${esc(l)}</b>`)
@@ -3435,9 +3387,9 @@
         }
       }
     } else {
-      const nBoxes = v.leaves.length;
-      const nEdges = v.edges.length;
-      html += `<p class="desc">All ${nBoxes} boxes and ${nEdges} connection${nEdges === 1 ? "" : "s"} at ${esc(lvlLabel.toLowerCase())} detail. Hover a box to trace its connections; click it to inspect.</p>`;
+      const nBoxes = leaves.length;
+      const nEdges = proj ? proj.edges.length : v.edges.length;
+      html += `<p class="desc">All ${nBoxes} box${nBoxes === 1 ? "" : "es"} and ${nEdges} connection${nEdges === 1 ? "" : "s"} ${filters.length ? "drawn " : ""}at ${esc(lvlLabel.toLowerCase())} detail${filters.length ? `, with ${filtersHtml} on` : ""}. Hover a box to trace its connections; click it to inspect.</p>`;
       if (HIGHLIGHTS.length) {
         html += `<div class="mini-h">Recap</div><ol class="recap">${STEPS.filter((s) => s.type === "highlight")
           .map((s) => `<li><button type="button" data-go="${s.n}"><span class="n">${s.n}</span><span>${esc(s.title)}</span></button></li>`)
@@ -3473,8 +3425,9 @@
     restartAutobar();
   }
 
-  // ---------- transport ----------
+  // ---------- transport (the rail's header: close, previous, autoplay, next and the step scrubber) ----------
   function renderTransport() {
+    $("#t-close").innerHTML = UIICON.x;
     $("#t-prev").innerHTML = UIICON.prev;
     $("#t-next").innerHTML = UIICON.next;
     $("#z-in").innerHTML = UIICON.plus;
@@ -3492,9 +3445,11 @@
     });
     $("#scrub").setAttribute("aria-valuenow", String(S.step + 1));
     $("#scrub").setAttribute("aria-valuetext", st.title);
-    const label = st.type === "highlight" ? `${st.n}<span class="of"> / ${HIGHLIGHTS.length}</span> · ${esc(st.title)}` : esc(st.type === "overview" ? "Overview" : "The full picture");
-    $("#t-count").innerHTML = label;
-    $("#t-count").title = st.title;
+    // A narrow rail shows the short form (see the stylesheet's container query on .rail).
+    $("#rail-count").innerHTML =
+      st.type === "highlight"
+        ? `<b>${st.n}</b><span class="long"> of ${keyChanges()}</span><span class="short">/${HIGHLIGHTS.length}</span>`
+        : `<span class="long">${keyChanges()}</span><span class="short">${HIGHLIGHTS.length} change${HIGHLIGHTS.length === 1 ? "" : "s"}</span>`;
     $("#t-prev").setAttribute("aria-disabled", S.step === 0 ? "true" : "false");
     $("#t-next").setAttribute("aria-disabled", S.step === LAST ? "true" : "false");
     $("#t-play").innerHTML = S.playing ? UIICON.pause : UIICON.play;
@@ -3502,7 +3457,7 @@
     document.body.classList.toggle("playing", S.playing);
   }
 
-  // ---------- navigation ----------
+  // ---------- navigation (while the tour shows) ----------
   function go(i, opts = {}) {
     i = clamp(i, 0, LAST);
     const changed = i !== S.step;
@@ -3555,6 +3510,68 @@
     else clearTimeout(playTimer);
     updateTransport();
     restartAutobar();
+  }
+
+  // ---------- the tour on and off ----------
+  /** The rail (body[data-tour]), the View panel's tour switch and the fit button follow the tour and the mode. */
+  function updateTourChrome() {
+    const shown = tourShown();
+    if (shown) document.body.dataset.tour = "1";
+    else delete document.body.dataset.tour;
+    $("#tour-sw").setAttribute("aria-checked", String(shown));
+    const fit = shown ? "Frame the current step" : S.mode === "map" ? "Fit the map" : "Fit the width";
+    $("#z-fit").title = `${fit} (F)`;
+    $("#z-fit").setAttribute("aria-label", fit);
+    dock.fit(); // the story rail takes stage width
+    rail.fit();
+  }
+  /** Turn the tour on or off (`opts.step`: at that step). From a view without a diagram, turning it on opens the Map.
+   *  The rail's width comes out of the stage: turned on, the camera frames the step; turned off, the view takes the room
+   *  back as on any stage resize. */
+  function setTour(on, opts = {}) {
+    if (opts.step !== undefined) S.step = clamp(opts.step, 0, LAST);
+    if (on && isAlt()) {
+      S.tour = true;
+      setMode("map");
+      return;
+    }
+    if (on === S.tour) {
+      if (on) go(S.step);
+      return;
+    }
+    // Focus inside the rail (its ×, a step) or on "Take the tour" would fall to <body> as that control goes away.
+    const a = document.activeElement;
+    const fromRail = !!a && $("#rail").contains(a);
+    const fromCta = !!a && !!a.classList && a.classList.contains("tour-cta");
+    S.tour = on;
+    if (!on && S.playing) setPlaying(false);
+    hideTip();
+    writeHash();
+    updateTourChrome();
+    if (on) {
+      updateRail();
+      updateTransport();
+    }
+    restyle();
+    renderInspector();
+    if (!on && fromRail) $("#tour-sw").focus({ preventScroll: true });
+    else if (on && fromCta) (document.querySelector("#steps .step.active .step-head") || $("#t-close")).focus({ preventScroll: true });
+    if (!scene.layout) return;
+    stopCam();
+    if (on) frameStep();
+    else if (S.mode === "map" && !userCam) mapHome();
+    else {
+      if (S.mode === "lanes") Object.assign(cam, lanesClamp(cam));
+      applyCam();
+    }
+  }
+  /** T, the View panel's switch, the rail's close button and the inspector's "Take the tour". */
+  const toggleTour = () => setTour(isAlt() || !S.tour);
+  /** A "Step n" chip, the rail's next button and recap: that step, on the tour in the current view (from a view
+   *  without a diagram, the Map's). */
+  function openStep(i) {
+    if (tourShown()) go(i);
+    else setTour(true, { step: i });
   }
 
   // ---------- detail slider ----------
@@ -3610,7 +3627,7 @@
     }
     if (L === S.level && scene.layout && scene.layout.level === L) return;
     S.level = L;
-    if (S.mode !== "tour") S.edgeSel = null;
+    S.edgeSel = null;
     writeHash();
     updateDetail();
     const seq = ++renderSeq;
@@ -3628,12 +3645,12 @@
     const p = buildScene(lay, true);
     restyle();
     updateDial();
-    if (S.mode === "tour") updateRail(false);
+    if (tourShown()) updateRail(false);
     renderInspector();
-    if (S.mode === "tour") {
-      if (opts.focusId) centerOnAfter(opts.focusId);
-      else frameStep({ mode: "ease", duration: 720 });
-    } else if (S.mode === "map") {
+    // On the tour (past Overview) the camera frames the step, or fits The full picture, at the new level, unless the
+    // change was to open a box (focusId).
+    if (tourFrames() && !opts.focusId) frameStep({ mode: "ease", duration: MODE_DUR[S.mode] });
+    else if (S.mode === "map") {
       // Blueprint refits on every relayout (here at a readable zoom, see mapHome); a double-click deeper reveals the box it opened.
       mapHome();
       if (opts.focusId) p.then(() => revealMap(drawnRep(opts.focusId)));
@@ -3644,14 +3661,6 @@
       if (target) p.then(() => scrollToItems(itemsForNode(target)));
     }
     return p;
-  }
-  function centerOnAfter(id) {
-    const lay = scene.layout;
-    const rid = drawnRep(id);
-    const r = rid && lay.rects.get(rid);
-    if (!r) return frameStep({ mode: "ease" });
-    const t = fitTarget(r, 1.1, 70);
-    flyTo({ cx: r.x + r.w / 2, cy: r.y + r.h / 2, k: Math.min(t.k, Math.max(0.75, Math.min(cam.k, 1))) }, { mode: "ease", duration: 720 });
   }
   /** Lay out the current state again (cached) and restyle; animate when the layout changed. */
   async function relayout(opts = {}) {
@@ -3807,25 +3816,24 @@
       }
       return;
     }
-    if (S.mode === "tour") {
-      restyle();
-      updateRail(false);
-      renderInspector();
-      if (STEPS[S.step].type !== "highlight") frameStep();
-    } else if (S.mode === "map") {
-      // The lens only fades boxes; with "Hide others" on, the map is laid out again without them.
+    if (tourShown()) updateRail(false); // the step's lens hint and the overview's counts
+    if (S.mode === "map") {
+      // The lens only fades boxes; with "Hide others" on, the map is laid out again without them (and, at a story step,
+      // the step framed again).
       updateMapTools();
-      if (S.hideOthers) relayout({ after: () => (mapHome(), renderInspector()) });
+      if (S.hideOthers) relayout({ after: () => ((tourFrames() ? frameStep : mapHome)(), renderInspector(), tourShown() && updateRail(false)) });
       else {
         restyle();
         renderInspector();
       }
     } else {
-      // Lanes: the concept is the focused lane (fisheye): it opens, the others fold into strips.
+      // Lanes: the concept is the focused lane (fisheye): it opens, the others fold into strips. At a story step the
+      // camera frames the step on the new board.
       relayout({
         after: () => {
           renderInspector();
           if (opts.focusIds) scrollToItems([...new Set(opts.focusIds.flatMap((x) => itemsForNode(x)))]);
+          else if (activeStep()) frameStep();
           else if (id !== "all") revealLane(id);
           else flyTo(lanesClamp({ ...cam }), { mode: "ease", duration: MODE_DUR.lanes });
         },
@@ -4010,7 +4018,7 @@
       <button class="xbtn" type="button" data-close="1" aria-label="Clear selection" title="Clear selection (Esc)">${UIICON.x}</button></div>
       <h2 class="i-title st-${n.status}">${esc(n.label)}</h2>
       ${crumbs ? `<div class="crumbs">${crumbs}</div>` : ""}
-      <div class="tagrow">${statusChip(n.status, "", ST[n.status].label).replace("<b></b>", "")}${steps.map((st) => `<button class="cchip" type="button" data-go="${st.n}" title="${esc(st.title)}${S.mode === "tour" ? "" : " (opens the Tour)"}">Step ${st.n}</button>`).join("")}</div>`;
+      <div class="tagrow">${statusChip(n.status, "", ST[n.status].label).replace("<b></b>", "")}${steps.map((st) => `<button class="cchip" type="button" data-go="${st.n}" title="${esc(st.title)}${tourShown() ? "" : isAlt() ? " (opens the tour on the Map)" : " (opens the tour)"}">Step ${st.n}</button>`).join("")}</div>`;
     html += placementHint(n);
     if (n.summary) html += `<p class="i-sum">${esc(n.summary)}</p>`;
     html += `<dl class="facts">`;
@@ -4095,29 +4103,31 @@
     return deeper(rep);
   }
   function emptyInspector() {
+    const touring = tourShown();
+    const fit = touring ? "Frame the current step" : S.mode === "map" ? "Fit the map" : "Fit the width";
     const rows = {
-      tour: [["→", "Next step (also <kbd>Space</kbd>)"], ["←", "Previous step"], ["P", "Autoplay the tour"], ["F", "Frame the current step"]],
-      map: [[`1–${model.levels.length}`, "Detail level"], ["[ ]", "Previous / next concept"], ["F", "Fit the map"]],
-      lanes: [[`1–${model.levels.length}`, "Detail level"], ["[ ]", "Focus the previous / next lane"], ["0", "Show every lane"], ["F", "Fit the width"]],
+      map: [[`1–${model.levels.length}`, "Detail level"], ["[ ]", "Previous / next concept"], ["F", fit]],
+      lanes: [[`1–${model.levels.length}`, "Detail level"], ["[ ]", "Focus the previous / next lane"], ["0", "Show every lane"], ["F", fit]],
       pseudo: [["Click", "Zoom into a block; at Code, open the file's diff"], ["= −", "Zoom in · out (also ⌃ scroll)"], [`1–${PS_LEVELS.length}`, "Detail level"], ["[ ]", "Previous / next concept"]],
-      patterns: [["Click", "A file opens its diff, one-off lines highlighted"]],
+      patterns: [["Click", "A file opens its diff, one-off lines highlighted; a before ↔ after pair, both sides"]],
       migration: [["Click", "A tool isolates its flows; a package lists its files"]],
     }[S.mode];
-    rows.push([["M L T", ...ALT_MODES.map((m) => MODE_INFO[m].key)].join(" "), ["Map · Lanes · Tour", ...ALT_MODES.map((m) => MODE_INFO[m].label)].join(" · ")]);
+    if (touring) rows.unshift(["→", "Next step (also <kbd>Space</kbd>)"], ["←", "Previous step"], ["P", "Autoplay the tour"]);
+    rows.push(["T", touring ? "Close the tour" : isAlt() ? "Take the tour (on the Map)" : "Take the tour"]);
+    rows.push([["M L", ...ALT_MODES.map((m) => MODE_INFO[m].key)].join(" "), ["Map · Lanes", ...ALT_MODES.map((m) => MODE_INFO[m].label)].join(" · ")]);
     if (S.mode !== "pseudo") rows.push(["Drag", S.mode === "lanes" ? "Pan · scroll to move · ⌃ scroll to zoom" : "Pan · scroll to zoom"]);
-    rows.push(["Esc", S.mode === "lanes" ? "Clear the selection, then the focus" : "Clear the selection"]);
+    rows.push(["Esc", `${touring ? "Stop autoplay, then clear" : "Clear"} the selection${S.mode === "lanes" ? ", then the focus" : ""}`]);
     const keys = `<div class="keys">${rows.map(([k, t]) => `<kbd>${k}</kbd><span>${t}</span>`).join("")}</div>`;
     const intro =
       S.mode === "pseudo"
         ? `<p>Each block is the change as a pseudocode diff, or its code. Zoom from the whole PR down to the changed lines; the block you zoom into stays in view, and this panel shows what changed in it.</p>`
-        : `<p>Click any box${S.mode === "tour" ? "" : " or connection"} to see what changed in it: summary, lines, code excerpt and every connection.</p>`;
-    if (S.mode === "lanes" && HIGHLIGHTS.length) {
-      return `<div class="insp-empty"><div class="kicker">The story · ${HIGHLIGHTS.length} key change${HIGHLIGHTS.length === 1 ? "" : "s"}</div>
-        <ol class="story">${HIGHLIGHTS.map((h, i) => `<li><button type="button" data-h="${i}"><span class="n">${i + 1}</span><span><b>${esc(h.title)}</b><span class="d">${esc(h.description || "")}</span></span></button></li>`).join("")}</ol>
-        <p class="i-tip">Hover a step to light it up on the board; click it to inspect.</p>
-        <div class="kicker">Inspector</div>${intro}${keys}</div>`;
-    }
-    return `<div class="insp-empty"><div class="kicker">Inspector</div>${intro}${keys}</div>`;
+        : `<p>Click any box or connection to see what changed in it: summary, lines, code excerpt and every connection.</p>`;
+    // Map and Lanes without the tour: one button to take it, over this view.
+    const cta =
+      !touring && !isAlt()
+        ? `<button class="btn tour-cta" type="button" data-tour-toggle="1" aria-label="Take the tour" title="Step through the story over this view (T)">${UIICON.tour}<span class="t">Take the tour</span>${HIGHLIGHTS.length ? `<small>${keyChanges()}</small>` : ""}<kbd aria-hidden="true">T</kbd></button>`
+        : "";
+    return `<div class="insp-empty">${cta}<div class="kicker">Inspector</div>${intro}${keys}</div>`;
   }
   /** Map and Lanes: a selected connection lists the edges merged into it. */
   function edgeInspector(e) {
@@ -4158,7 +4168,6 @@
     if (id && !model.nodes.has(id)) id = null;
     S.selected = id;
     S.edgeSel = null;
-    S.story = null;
     writeHash();
     renderInspector();
     restyle();
@@ -4170,32 +4179,24 @@
   function selectEdge(eid) {
     S.selected = null;
     S.edgeSel = eid;
-    S.story = null;
     writeHash();
     renderInspector();
     restyle();
     scrollDockTo(!!eid);
   }
-  /** Lanes: hovering a story step or a connection in the inspector lights it up on the board. */
+  /** Lanes: hovering a box or connection row in the inspector lights it up on the board. */
   function wireInspectorHover() {
     const box = $("#insp");
     box.addEventListener("mouseover", (ev) => {
       if (S.mode !== "lanes") return;
-      const t = ev.target.closest("[data-h],[data-jump],[data-node]");
-      let story = null;
-      let hover = null;
-      if (t && t.dataset.h !== undefined) {
-        const h = HIGHLIGHTS[Number(t.dataset.h)];
-        story = h ? h.nodeIds : null;
-      } else if (t) hover = t.dataset.jump || t.dataset.node || null;
-      if (story === S.story && hover === S.hover) return;
-      S.story = story;
+      const t = ev.target.closest("[data-jump],[data-node]");
+      const hover = t ? t.dataset.jump || t.dataset.node || null : null;
+      if (hover === S.hover) return;
       S.hover = hover;
       restyle();
     });
     box.addEventListener("mouseleave", () => {
-      if (S.mode !== "lanes" || (!S.story && !S.hover)) return;
-      S.story = null;
+      if (S.mode !== "lanes" || !S.hover) return;
       S.hover = null;
       restyle();
     });
@@ -4275,14 +4276,15 @@
     if (S.hover === id && S.hoverEdge === edgeId) return;
     S.hover = id;
     S.hoverEdge = edgeId;
-    S.story = null;
     restyle();
   }
-  /** The stage changed size (window resize or side-panel drag): keep each mode's camera sensible. */
+  /** The stage changed size (window resize, a panel dragged): keep each mode's camera sensible. On the tour the step
+   *  stays framed until the viewer moves the camera. */
   function onStageResize() {
     if (S.mode === "migration" && altKind === "migration") renderMigration();
     if (isAlt()) return;
-    if (S.mode === "map" && !userCam) mapHome({ instant: true });
+    if (tourShown() && !userCam) frameStep({ instant: true });
+    else if (S.mode === "map" && !userCam) mapHome({ instant: true });
     else if (S.mode === "lanes") {
       Object.assign(cam, lanesClamp(cam));
       applyCam();
@@ -4308,7 +4310,7 @@
           cam.cx = pan.cx - dx / cam.k;
           cam.cy = pan.cy - dy / cam.k;
           if (S.mode === "lanes") Object.assign(cam, lanesClamp(cam));
-          if (S.mode === "map") userCam = true;
+          userCam = true;
           applyCam();
         }
       }
@@ -4322,16 +4324,9 @@
       const hit = idFromTarget(p.target);
       if (hit.laneFocus) setConcept(hit.laneFocus);
       else if (hit.more) unfoldMore(hit.more);
-      else if (hit.id) {
-        if (S.mode === "tour") select(hit.id === S.selected ? null : hit.id);
-        else select(hit.id, { center: S.mode === "lanes" });
-      } else if (hit.edge) {
-        // Tour selects the connection's target; Map and Lanes inspect the connection itself.
-        if (S.mode === "tour") {
-          const e2 = getView(S.level, S.concept).emap.get(hit.edge);
-          if (e2) select(e2.to);
-        } else selectEdge(hit.edge);
-      } else select(null);
+      else if (hit.id) select(hit.id, { center: S.mode === "lanes" });
+      else if (hit.edge) selectEdge(hit.edge);
+      else select(null);
     });
     svgRoot.addEventListener("dblclick", (e) => {
       const hit = idFromTarget(e.target);
@@ -4358,6 +4353,7 @@
           const dx = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit;
           const dy = (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * unit;
           Object.assign(cam, lanesClamp({ cx: cam.cx + dx / cam.k, cy: cam.cy + dy / cam.k, k: cam.k }));
+          userCam = true;
           applyCam();
           return;
         }
@@ -4372,7 +4368,7 @@
         cam.cx = wx - (px - vp.ox) / k2;
         cam.cy = wy - (py - vp.oy) / k2;
         if (S.mode === "lanes") Object.assign(cam, lanesClamp(cam));
-        if (S.mode === "map") userCam = true;
+        userCam = true;
         applyCam();
       },
       { passive: false },
@@ -4418,7 +4414,7 @@
       const g = e.target.closest && e.target.closest(".card, .frame");
       if (!g || !g.matches(":focus-visible")) return;
       setHover(g.dataset.id, null);
-      bringIntoView(g.dataset.id, { ifHidden: true });
+      bringIntoView(g.dataset.id);
     });
     svgRoot.addEventListener("focusout", () => setHover(null, null));
     $("#z-in").addEventListener("click", () => zoomBy(1.3));
@@ -4436,9 +4432,16 @@
     const scrub = $("#scrub");
     const stip = $("#scrub-tip");
     let scrubbing = null;
+    // The segment under the pointer, else the nearest one (the gaps and the scrubber's padding belong to a neighbour).
     const idxAt = (x) => {
-      const r = scrub.getBoundingClientRect();
-      return clamp(Math.floor(((x - r.left - 8) / Math.max(1, r.width - 16)) * STEPS.length), 0, LAST);
+      let best = 0;
+      let bd = Infinity;
+      scrub.querySelectorAll(".seg").forEach((s, j) => {
+        const b = s.getBoundingClientRect();
+        const d = x < b.left ? b.left - x : x > b.right ? x - b.right : 0;
+        if (d < bd) (bd = d), (best = j);
+      });
+      return clamp(best, 0, LAST);
     };
     const showFor = (i) => {
       document.querySelectorAll("#scrub .seg").forEach((s, j) => s.classList.toggle("hov", j === i));
@@ -4487,23 +4490,13 @@
       const t = e.target.closest ? e.target.closest("button, [data-jump]") : null;
       if (!t) return;
       if (t.dataset.mode !== undefined) setMode(t.dataset.mode);
+      else if (t.dataset.tourToggle !== undefined) toggleTour();
       else if (t.dataset.step !== undefined) {
         const i = Number(t.dataset.step);
         if (i === S.step) frameStep();
         else go(i);
-      } else if (t.dataset.go !== undefined) {
-        // A "Step n" chip in the inspector opens the Tour at that step.
-        const i = clamp(Number(t.dataset.go), 0, LAST);
-        if (S.mode === "tour") go(i);
-        else {
-          S.step = i;
-          setMode("tour");
-        }
-      } else if (t.dataset.h !== undefined) {
-        const h = HIGHLIGHTS[Number(t.dataset.h)];
-        S.story = null;
-        if (h && h.nodeIds.length) select(h.nodeIds[0], { center: true });
-      } else if (t.dataset.node !== undefined) select(t.dataset.node, { center: true });
+      } else if (t.dataset.go !== undefined) openStep(clamp(Number(t.dataset.go), 0, LAST));
+      else if (t.dataset.node !== undefined) select(t.dataset.node, { center: true });
       else if (t.dataset.jump !== undefined) select(t.dataset.jump, { center: true });
       else if (t.dataset.level !== undefined) setLevel(Number(t.dataset.level), t.dataset.focus ? { focusId: t.dataset.focus } : {});
       else if (t.dataset.concept !== undefined) setConcept(t.dataset.concept);
@@ -4520,10 +4513,17 @@
   }
 
   // ---------- keyboard ----------
-  // Every mode: M L T (D R G) switch mode, 1–5 detail (Concepts … Symbols; Pseudocode 1–6, PR … Code), [ ] concept, F fit,
-  // = − zoom (Pseudocode: one detail level), Esc clear. Tour: ← → Space Home End step, P autoplay, 0 frame. Lanes: 0
-  // shows every lane. Shift+key combinations are left to the browser.
+  // Every mode: M L (D R G) switch mode, T turns the tour on or off (from Pseudocode, Patterns or Migration: on, over the
+  // Map), 1–5 detail (Concepts … Symbols; Pseudocode 1–6, PR … Code), [ ] concept, F fit, = − zoom (Pseudocode: one detail
+  // level), Esc clear. On the tour (Map or Lanes): → PageDown Space next step, ← PageUp previous, Home End first and last,
+  // P autoplay, F frames the step, and Esc stops autoplay before it clears anything (Space presses a button reached
+  // with Tab instead). Lanes: 0 shows every lane. Shift+key combinations are left to the browser.
   function wireKeys() {
+    // Did the focused control get focus from a click (rather than Tab or a script)? Then Space still steps the tour.
+    let lastPointer = -Infinity;
+    let pointerFocus = false;
+    document.addEventListener("pointerdown", () => (lastPointer = performance.now()), true);
+    document.addEventListener("focusin", () => (pointerFocus = performance.now() - lastPointer < 800), true);
     window.addEventListener("keydown", (e) => {
       if (e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return;
       const t = e.target;
@@ -4531,7 +4531,11 @@
       // The dial handles (and stops) its own arrows, Home and End; every other shortcut still works while it has focus.
       const k = e.key;
       const kl = k.length === 1 ? k.toLowerCase() : k;
+      const touring = tourShown();
+      // Space presses a control reached from the keyboard (the Tour switch, a view, Play, a step) instead of stepping.
+      const pressable = k === " " && !pointerFocus && t && t.closest && t.closest("button, a[href], summary, [role=switch], [role=radio], [role=checkbox], [role=tab]");
       if (MODE_BY_KEY[kl]) setMode(MODE_BY_KEY[kl]);
+      else if (kl === "t") toggleTour();
       else if (k === "Escape" && closeDrawer()) hideTip();
       else if (/^[1-6]$/.test(k)) {
         const R = levelRange();
@@ -4545,17 +4549,14 @@
       else if (k === "-") zoomBy(1 / 1.3);
       else if (k === "Escape") {
         if (S.playing) setPlaying(false);
-        if (S.selected || S.edgeSel) select(null);
+        else if (S.selected || S.edgeSel) select(null);
         else if (S.mode === "lanes" && S.concept !== "all") setConcept("all");
-      } else if (S.mode === "tour") {
-        if (k === "ArrowRight" || k === "PageDown" || k === " ") next();
-        else if (k === "ArrowLeft" || k === "PageUp") prev();
-        else if (k === "Home") go(0);
-        else if (k === "End") go(LAST);
-        else if (kl === "p") setPlaying(!S.playing);
-        else if (k === "0") frameStep();
-        else return;
-      } else if (S.mode === "lanes" && k === "0") setConcept("all");
+      } else if (touring && (k === "ArrowRight" || k === "PageDown" || (k === " " && !pressable))) next();
+      else if (touring && (k === "ArrowLeft" || k === "PageUp")) prev();
+      else if (touring && k === "Home") go(0);
+      else if (touring && k === "End") go(LAST);
+      else if (touring && kl === "p") setPlaying(!S.playing);
+      else if (S.mode === "lanes" && k === "0") setConcept("all");
       else return;
       e.preventDefault();
     });
@@ -4578,8 +4579,9 @@
     if (S.mode !== "map") return;
     relayout({
       after: () => {
-        mapHome();
+        (tourFrames() ? frameStep : mapHome)();
         renderInspector();
+        if (tourShown()) updateRail(false); // the step's counts and filter hint
       },
     });
   }
@@ -4607,11 +4609,7 @@
     document.querySelectorAll("#modesw button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.mode === S.mode)));
     placeModeMarker(modeMarkerPlaced);
     modeMarkerPlaced = true;
-    dock.fit(); // Tour's story rail takes stage width
-    rail.fit();
-    const fit = S.mode === "tour" ? "Frame the current step" : S.mode === "map" ? "Fit the map" : "Fit the width";
-    $("#z-fit").title = `${fit} (F)`;
-    $("#z-fit").setAttribute("aria-label", fit);
+    updateTourChrome(); // the story rail shows in Map and Lanes only
     const pz = S.mode === "pseudo";
     $("#z-in").title = pz ? "More detail (=)" : "Zoom in";
     $("#z-out").title = pz ? "Less detail (−)" : "Zoom out";
@@ -4620,10 +4618,12 @@
     updateDetail();
     syncAlt();
   }
-  /** Switch layout. Detail, concept, selection, inspector, dial and zoom controls carry over; the camera brings the
-   *  selected box into view. */
+  /** Switch layout. Detail, concept, selection, inspector, dial, zoom controls and the tour (with its step) carry over;
+   *  the camera frames the story step on the tour, else it brings the selected box into view. A view without a diagram
+   *  hides the story rail and stops autoplay; the tour comes back with Map or Lanes. */
   async function setMode(mode) {
     if (!MODES.includes(mode) || mode === S.mode) return;
+    const railFocus = $("#rail").contains(document.activeElement); // the rail hides in Pseudocode, Patterns and Migration
     if (S.playing) setPlaying(false);
     stopCam();
     hideTip();
@@ -4631,16 +4631,17 @@
     if (S.level !== null) S.level = clamp(S.level, levelRange().min, levelRange().max); // Pseudocode's PR and Code levels
     S.hover = null;
     S.hoverEdge = null;
-    S.story = null;
-    if (mode === "tour" || isAlt(mode)) S.edgeSel = null;
+    if (isAlt(mode)) S.edgeSel = null;
     updateModeChrome();
     updateDial(); // Pseudocode counts blocks
     writeHash();
     if (isAlt(mode)) {
       renderInspector();
+      const radio = railFocus ? document.querySelector(`#modesw button[data-mode="${mode}"]`) : null;
+      if (radio) radio.focus({ preventScroll: true });
       return;
     }
-    if (mode === "tour") {
+    if (tourShown()) {
       updateRail();
       updateTransport();
     }
@@ -4658,7 +4659,7 @@
     restyle();
     renderInspector();
     homeCamera({ instant: true });
-    if (S.selected) bringIntoView(S.selected, { instant: true, ifHidden: true });
+    if (S.selected && !activeStep()) bringIntoView(S.selected, { instant: true });
     warm();
   }
 
@@ -4666,6 +4667,7 @@
   function onHashChange() {
     const h = P.hashState.read();
     const mode = MODES.includes(h.raw.v) ? h.raw.v : "map";
+    const tour = tourIn(h.raw);
     const R = levelRange(mode);
     const L = Number.isInteger(h.detail) && h.detail >= R.min && h.detail <= R.max ? h.detail : h.raw.z === "concepts" ? model.minLevel : clamp(S.level ?? R.min, R.min, R.max);
     const c = h.concept && model.conceptById.has(h.concept) ? h.concept : "all";
@@ -4679,10 +4681,16 @@
       S.hideOthers = hide;
       S.stacked = stacked;
       updateMapTools();
-      if (S.mode === "map" && mode === "map") relayout({ after: () => mapHome() });
+      if (S.mode === "map" && mode === "map")
+        relayout({
+          after: () => {
+            (tourFrames() ? frameStep : mapHome)();
+            if (tourShown()) updateRail(false);
+          },
+        });
     }
     if (mode !== S.mode) {
-      Object.assign(S, { level: L, concept: c, selected: s, step });
+      Object.assign(S, { level: L, concept: c, selected: s, step, tour });
       updateDetail();
       dialAngle = (conceptIndex(S.concept) * 360) / model.concepts.length;
       setKnobAngle(dialAngle, false);
@@ -4693,9 +4701,18 @@
     if (c !== S.concept) setConcept(c);
     if (L !== S.level) setLevel(L);
     if (s !== S.selected) select(s, { center: true });
-    if (step !== S.step) {
-      if (S.mode === "tour") go(step);
-      else S.step = step;
+    if (tour !== S.tour && !isAlt()) setTour(tour, { step });
+    else if (tour !== S.tour) {
+      // Pseudocode, Patterns, Migration: the tour is kept (hidden) for when Map or Lanes comes back.
+      Object.assign(S, { tour, step });
+      updateTourChrome();
+      writeHash(); // setConcept, setLevel and select above wrote the link before the tour changed
+    } else if (step !== S.step) {
+      if (tourShown()) go(step);
+      else {
+        S.step = step;
+        writeHash();
+      }
     }
   }
 
@@ -4875,7 +4892,7 @@
     drawerEl.addEventListener("transitionend", () => {
       if (!drawerEl.classList.contains("open")) drawerEl.hidden = true;
     });
-    // data-open anywhere (views, inspector, drawer): file:<path> · pat:<id> · auto:<id> · unit:<id> · pair:<i>
+    // data-open anywhere (views, inspector, drawer): file:<path> · pat:<id> · unit:<id> · pair:<i>
     document.addEventListener("click", (e) => {
       const t = e.target.closest ? e.target.closest("[data-open]") : null;
       if (!t) return;
@@ -4885,7 +4902,6 @@
       const arg = v.slice(i + 1);
       if (kind === "file") openDiff(arg);
       else if (kind === "pat" && PAT.has(arg)) openFileList(PAT.get(arg).name, PAT.get(arg).files, `${PAT.get(arg).variants.length} with extra one-off code`);
-      else if (kind === "auto" && AUTO.has(arg)) openFileList(`Repeated line: ${AUTO.get(arg).shape.slice(0, 70)}`, AUTO.get(arg).files);
       else if (kind === "unit") openFileList(unitLabel(arg), CH.files.filter((f) => (f.pkg ?? f.area) === arg).map((f) => f.path), arg);
       else if (kind === "pair" && CH.pairs[Number(arg)]) openPair(CH.pairs[Number(arg)]);
     });
@@ -5496,8 +5512,6 @@
     const pats = [...PAT.values()].sort((a, b) => VERDICT_ORDER.indexOf(a.verdict) - VERDICT_ORDER.indexOf(b.verdict) || b.files.length - a.files.length);
     const t = CH.totals;
     const total = t.changed + t.generated;
-    const autos = [...AUTO.values()].filter((a) => a.files.length >= 3).sort((a, b) => b.files.length - a.files.length || b.lines - a.lines);
-    const readFiles = CH.files.filter((f) => f.novel > 3).sort((a, b) => b.novel - a.novel);
     const seg = [
       ["One-off code", t.novel, "var(--novel)"],
       ["Named patterns", t.named, "var(--add)"],
@@ -5523,26 +5537,20 @@
     };
     altBox.innerHTML = `<div class="alt-doc"><div class="pkpis">
         <div class="kpi"><b>${fmtN(CH.files.length)}</b><span>files changed · ${fmtN(total)} lines</span></div><div class="kpi op">→</div>
-        <div class="kpi"><b>${PAT.size}</b><span>named patterns + ${autos.length} auto-detected repeats</span></div><div class="kpi op">+</div>
-        <div class="kpi"><b class="novel-n">${fmtN(t.novel)}</b><span>one-off lines in ${CH.files.filter((f) => f.novel).length} files (${readFiles.length} with more than 3)</span></div></div>
+        <div class="kpi"><b>${PAT.size}</b><span>named pattern${PAT.size === 1 ? "" : "s"}</span></div><div class="kpi op">+</div>
+        <div class="kpi"><b class="novel-n">${fmtN(t.novel)}</b><span>one-off lines in ${CH.files.filter((f) => f.novel).length} files</span></div></div>
       <div class="pmix">${seg.map(([l, n, c]) => `<div style="width:${(100 * n) / Math.max(1, total)}%;background:${c}" data-tip="${esc(l)}: ${fmtN(n)} lines"></div>`).join("")}</div>
       <div class="pmix-legend">${seg.map(([l, n, c]) => `<span><span class="psw" style="background:${c}"></span>${esc(l)} <b>${fmtN(n)}</b></span>`).join("")}</div>
-      <div class="pcols"><div>
-        ${pats.length ? `<div class="kicker">Patterns · review each once</div>${pats.map(card).join("")}` : `<p class="muted">No named patterns: the review names none for this PR. Repeated lines found automatically are listed below.</p>`}
-        ${autos.length ? `<div class="kicker">Auto-detected repeats · no pattern names them</div><div class="pautos">${autos.slice(0, 18).map((a) => `<div class="arow"><span class="n">${a.files.length}×</span><code>${esc(a.shape)}</code><button type="button" class="dchip" data-open="auto:${esc(a.id)}">files</button></div>`).join("")}<p class="muted small">Line shapes found in 3+ files, with words specific to one file masked (‹…›).</p></div>` : ""}
-      </div><div class="pside">
-        ${CH.pairs.length ? `<div class="pbox"><div class="kicker">Ported configs · before ↔ after</div><p class="muted small">A deleted config beside the one that replaced it; numbers are one-off lines on each side.</p>${CH.pairs
+      <div class="pcols${CH.pairs.length ? "" : " solo"}"><div>
+        ${pats.length ? `<div class="kicker">Patterns · review each once</div>${pats.map(card).join("")}` : `<p class="muted">No named patterns: the review names none for this PR.</p>`}
+      </div>${CH.pairs.length ? `<div class="pside"><div class="pbox"><div class="kicker">Ported configs · before ↔ after</div><p class="muted small">A deleted config beside the one that replaced it; numbers are one-off lines on each side.</p>${CH.pairs
           .map((p, i) => {
             const b = CHF.get(p.before);
             const after = sumOf(p.after, (x) => (CHF.get(x) ? CHF.get(x).novel : 0));
             return `<button type="button" class="drow" data-open="pair:${i}"><span><b>${esc(unitLabel(b.pkg ?? b.area))}</b><small>${esc(baseName(p.before))} → ${p.after.map(baseName).map(esc).join(", ")}</small></span><span class="cnt">${b.novel} → ${after}</span></button>`;
           })
-          .join("")}</div>` : ""}
-        <div class="pbox"><div class="kicker">One-off code · read these</div>${readFiles.length ? readFiles
-          .map((f) => `<button type="button" class="drow" data-open="file:${esc(f.path)}"><span><b>${esc(baseName(f.path))}</b><small>${esc(unitLabel(f.pkg ?? f.area))}</small><i class="nbar" style="width:${Math.max(4, (100 * f.novel) / readFiles[0].novel)}%"></i></span><span class="novel-n">${f.novel}</span></button>`)
-          .join("") : `<p class="muted small">No file has more than 3 one-off lines.</p>`}</div>
-      </div></div></div>`;
-    document.body.dataset.boxes = String(pats.length + autos.length + readFiles.length);
+          .join("")}</div></div>` : ""}</div></div>`;
+    document.body.dataset.boxes = String(pats.length + CH.pairs.length);
   }
 
   // ---------- Migration mode ----------
@@ -5732,7 +5740,7 @@
   // it cannot show. Before laying a level out, its boxes' area is checked against the room at the readable zoom, at the
   // packing density the level below achieved (deeper levels nest more frames, so they pack no denser).
   async function mapDefaultLevel() {
-    const vp = viewport("map");
+    const vp = viewport("map", true);
     const fitsAt = (b) => Math.min(vp.uw / b.w, vp.uh / b.h) >= MAP_READ_K;
     const room = (vp.uw / MAP_READ_K) * (vp.uh / MAP_READ_K);
     const floor = Math.min(1, model.maxLevel);
@@ -5759,10 +5767,6 @@
   /** Can this level of a mode be laid out in the background without holding the main thread for long? */
   function warmable(st) {
     if (st.mode === "map") return mapCost(projectMap(st)) <= WARM_MAP_BUDGET;
-    if (st.mode === "tour") {
-      const v = getView(st.level, "all");
-      return v.nodes.length + 2 * v.edges.length <= WARM_TOUR_BUDGET;
-    }
     return true;
   }
   let warmSeq = 0;
@@ -5810,7 +5814,7 @@
     wireLaneRail();
     wireInspectorHover();
     if (!elk && S.mode !== "lanes" && !isAlt()) {
-      if (S.level === null) S.level = defaultLevel();
+      if (S.level === null) S.level = Math.min(1, model.maxLevel);
       updateDetail();
       updateDial();
       failStage(NO_ENGINE);
@@ -5833,7 +5837,7 @@
       setTimeout(() => (document.body.dataset.ready = "1"), reduceMotion ? 0 : 200);
       return;
     }
-    if (S.level === null) S.level = S.mode === "tour" ? defaultLevel() : S.mode === "lanes" ? lanesDefaultLevel() : await mapDefaultLevel();
+    if (S.level === null) S.level = S.mode === "lanes" ? lanesDefaultLevel() : await mapDefaultLevel();
     updateDetail();
     dialAngle = (conceptIndex(S.concept) * 360) / model.concepts.length;
     setKnobAngle(dialAngle, false);
@@ -5846,7 +5850,7 @@
     renderInspector();
     homeCamera({ instant: true });
     if (S.selected) {
-      bringIntoView(S.selected, { instant: true, ifHidden: true });
+      if (!activeStep()) bringIntoView(S.selected, { instant: true });
       const dock = $(".dock");
       dock.scrollTop = $("#insp").getBoundingClientRect().top - dock.getBoundingClientRect().top - 6;
     }

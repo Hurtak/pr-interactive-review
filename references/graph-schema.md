@@ -184,7 +184,7 @@ The detail slider shows levels 0 → 3. At level `L`, a renderer shows every nod
 
 ## Labels and kinds
 
-Map and Tour wrap labels onto two lines. Lanes shows service and module labels on one line and cuts them after about 20 characters, so put the distinguishing word first. Use the names people use in the project's README, docs or code.
+Map wraps labels onto two lines. Lanes shows service and module labels on one line and cuts them after about 20 characters, so put the distinguishing word first. Use the names people use in the project's README, docs or code.
 
 A node's `kind` picks its icon and wording in the page; placement comes from the hierarchy and the edges.
 
@@ -205,13 +205,13 @@ Mark an edge or highlight `inferred` when its claim depends on something the cod
 
 Pick the closest kind when none fits exactly: navigation and links between pages are `renders`. A README or doc page needs no edge; tag it with the concepts it documents.
 
-Layout follows the edges: a box with no path to its neighbours drifts away from them in Map and Tour. When a box sits far from what it belongs with, add the true edge that is missing or move it under a better parent.
+Layout follows the edges: a box with no path to its neighbours drifts away from them in Map. When a box sits far from what it belongs with, add the true edge that is missing or move it under a better parent.
 
 ## Change analysis (optional): patterns and migration
 
 Large refactors and migrations repeat one edit across many files. The page then draws too many boxes for what is really a few changes. The build always analyses the diff (`scripts/changes.mjs`) and embeds the result: every changed line is tagged with the pattern that explains it, an **auto-detected repeat** (a line shape found in 3+ files), punctuation, or **one-off code** that appears in no other file. The page uses it in four places:
 
-- **Patterns** mode: one card per pattern with a sample of the edit and its instances, the auto-detected repeats, deleted configs beside their replacements, and the files ranked by one-off lines. Any file opens its diff with pattern lines muted and one-off lines highlighted.
+- **Patterns** mode (when the PR has a named pattern or a deleted config with its replacement): one card per pattern with a sample of the edit and its instances, and deleted configs beside their replacements. Any file opens its diff with pattern lines muted and one-off lines highlighted.
 - **Stack repeats** on the Map: files with at most 3 one-off lines collapse into one stacked box per pattern or file name, under "Repeated changes", and their connections merge.
 - **Migration** mode, with `migration`: old tool → package → new mechanism as flows, and the files that still use an old tool at the head commit.
 

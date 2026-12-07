@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>PR review</title>
 <style>
-/* Interactive PR review: one stage, three layouts behind the switch at the top of the side panel. Map (nested ELK
-   architecture map, with a Concepts level and stacked repeats), Lanes (one swimlane per concept) and Tour (guided story
-   through the PR's highlights); with pseudocode in the graph also Pseudocode (a zoomable pseudocode diff); with a change
-   analysis also Patterns and Migration, and a diff drawer.
+/* Interactive PR review: one stage, its views behind the switch at the top of the side panel. Map (nested ELK
+   architecture map, with a Concepts level and stacked repeats) and Lanes (one swimlane per concept), each with the tour
+   (a story rail on the left that steps through the PR's highlights over that view's diagram); with pseudocode in the
+   graph also Pseudocode (a zoomable pseudocode diff); with a change analysis also Patterns and Migration, and a diff
+   drawer.
    scripts/build.mjs inlines the elkjs bundle, core.js (model), app.js (UI), the PR graph JSON and its change analysis
    at the markers below. */
 :root {
@@ -154,16 +155,25 @@ a.sha:hover { color: var(--accent-ink); border-color: var(--accent-ring); }
 .edge-legend svg { width: 30px; height: 10px; }
 
 /* ---------- main grid ---------- */
-/* --rail-set is the viewer's dragged story-rail width; outside Tour --rail-w drops to 0 regardless */
+/* --rail-set is the viewer's dragged story-rail width; while the tour is hidden --rail-w drops to 0 regardless */
 main { display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--dock-w); min-height: 0; --rail-w: var(--rail-set, 350px); --dock-w: 308px; }
 @media (max-width: 1400px) { main { --rail-w: var(--rail-set, 310px); --dock-w: 292px; } }
+/* a small window: both panels at their narrower defaults, so the stage between them (with the tour on) keeps room */
+@media (max-width: 1100px) { main { --rail-w: var(--rail-set, 280px); --dock-w: 280px; } }
 
-/* ---------- story rail ---------- */
-.rail { background: var(--paper-2); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
-.rail-h { padding: 16px 22px 6px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+/* ---------- story rail (the tour, over Map or Lanes) ---------- */
+.rail { background: var(--paper-2); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; container: rail / inline-size; }
+/* header: title, step count and close, then the transport (previous, autoplay, next, a scrubber with one segment per
+   step); it stays put while the steps below scroll */
+.rail-h { position: relative; z-index: 2; padding: 12px 12px 10px 22px; border-bottom: 1px solid var(--line); }
+.rail-top { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .kicker { text-transform: uppercase; letter-spacing: 0.09em; font-size: 11.5px; font-weight: 800; color: var(--muted); }
-.rail-h .count { color: var(--muted); font-size: 12.5px; }
-.steps { list-style: none; margin: 0; padding: 6px 12px 28px; overflow: auto; flex: 1; scroll-behavior: smooth; }
+.rail-top .count { margin-left: auto; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rail-top .count b { color: var(--accent-ink); font-weight: 800; }
+.rail-top .kicker { white-space: nowrap; }
+.rail-top .count .short { display: none; }
+.transport { display: flex; align-items: center; gap: 2px; margin: 8px 0 0 -9px; }
+.steps { list-style: none; margin: 0; padding: 10px 12px 28px; overflow: auto; flex: 1; scroll-behavior: smooth; }
 .step { border-radius: 16px; margin: 3px 0; position: relative; transition: background 0.25s, box-shadow 0.25s; }
 .step-head {
   all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px;
@@ -250,36 +260,38 @@ kbd {
   background: var(--paper); color: var(--ink-2);
 }
 
-/* ---------- stage ---------- */
-.stage { position: relative; overflow: hidden; background: var(--stage); min-width: 0; }
-#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
-#canvas.panning { cursor: grabbing; }
-.transport {
-  position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 5px 6px;
-  background: var(--paper); border-radius: 999px; box-shadow: var(--shadow); border: 1px solid var(--line); z-index: 5; max-width: calc(100% - 28px);
-}
 .tbtn {
-  all: unset; cursor: pointer; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); flex: none;
+  all: unset; cursor: pointer; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); flex: none;
 }
-.tbtn svg { width: 18px; height: 18px; }
+.tbtn svg { width: 17px; height: 17px; }
 .tbtn:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .tbtn:disabled, .tbtn[aria-disabled="true"] { opacity: 0.35; cursor: default; background: none; }
 .tbtn.play { background: var(--accent); color: var(--on-accent); }
 .tbtn.play:hover { filter: brightness(1.08); }
 .tbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.scrub { display: flex; gap: 4px; align-items: center; width: clamp(150px, 24vw, 380px); height: 30px; padding: 0 8px; cursor: pointer; touch-action: none; flex: none; }
+.scrub { display: flex; gap: 4px; align-items: center; flex: 1; min-width: 0; height: 30px; padding: 0 2px 0 8px; cursor: pointer; touch-action: none; }
 .seg { flex: 1; height: 8px; border-radius: 999px; background: var(--line); transition: background 0.25s, height 0.15s; }
 .seg.done { background: var(--accent-ring); }
 .seg.cur { background: var(--accent); height: 10px; }
 .seg.hov { height: 13px; }
-.tcount { font-weight: 750; font-variant-numeric: tabular-nums; padding: 0 12px 0 2px; white-space: nowrap; color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 300px; }
-.tcount .of { color: var(--muted); font-weight: 600; }
 .scrub-tip {
-  position: absolute; top: 62px; left: 50%; transform: translateX(-50%); z-index: 6; pointer-events: none; padding: 6px 11px; border-radius: 10px;
+  position: absolute; top: calc(100% - 6px); left: 50%; transform: translateX(-50%); z-index: 6; pointer-events: none; padding: 6px 11px; border-radius: 10px;
   background: var(--tip-bg); color: var(--tip-ink); font-size: 12.5px; font-weight: 650; white-space: nowrap; opacity: 0; transition: opacity 0.12s;
-  max-width: 420px; overflow: hidden; text-overflow: ellipsis;
+  max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; box-shadow: var(--shadow);
 }
 .scrub-tip.on { opacity: 1; }
+/* a narrow rail (dragged to its minimum, or squeezed by the side panel): a short count, the scrubber on its own row */
+@container rail (width < 270px) {
+  .rail-top .count .long { display: none; }
+  .rail-top .count .short { display: inline; }
+  .transport { flex-wrap: wrap; row-gap: 2px; }
+  .scrub { flex: 1 0 100%; padding: 0 0 0 9px; height: 22px; }
+}
+
+/* ---------- stage ---------- */
+.stage { position: relative; overflow: hidden; background: var(--stage); min-width: 0; container: stage / inline-size; }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+#canvas.panning { cursor: grabbing; }
 .zoom {
   position: absolute; right: 14px; bottom: 16px; display: flex; flex-direction: column; gap: 2px; background: var(--paper); border-radius: 14px;
   padding: 4px; box-shadow: var(--shadow-sm); border: 1px solid var(--line); z-index: 4;
@@ -490,6 +502,8 @@ body[data-mode="lanes"] .empty-filter { inset: 0 0 0 240px; }
 .crumbs { display: flex; flex-wrap: wrap; gap: 2px 4px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 .crumbs button { all: unset; cursor: pointer; }
 .crumbs button:hover { color: var(--accent-ink); text-decoration: underline; }
+/* controls reset with all: unset lose the global focus ring; give it back */
+.xbtn:focus-visible, .chip:focus-visible, .cchip:focus-visible, .recap button:focus-visible, .crumbs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .i-sum { font-size: 14px; line-height: 1.55; color: var(--ink-2); margin: 10px 0 12px; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 13px; margin: 0 0 12px; }
 .facts dt { color: var(--muted); font-weight: 600; }
@@ -526,45 +540,53 @@ pre.diff span { display: block; padding: 0 12px; white-space: pre; min-width: ma
 .more { all: unset; cursor: pointer; color: var(--accent-ink); font-weight: 700; font-size: 12.5px; padding: 4px 8px; }
 .ins-hint { margin: 10px 0; }
 
-/* ---------- combined: one stage, three layouts (Map · Lanes · Tour) ---------- */
+/* ---------- combined: one stage, two layouts (Map · Lanes), the tour over either ---------- */
 :root { --hatch: rgba(122, 96, 62, 0.075); --lane-alt: rgba(255, 252, 246, 0.5); }
 @media (prefers-color-scheme: dark) { :root { --hatch: rgba(240, 220, 190, 0.05); --lane-alt: rgba(41, 36, 31, 0.45); } }
 main > .rail { grid-column: 1; }
 main > .stage { grid-column: 2; }
 main > .dock { grid-column: 3; }
-body:not([data-mode="tour"]) main { --rail-w: 0px; }
-body:not([data-mode="tour"]) .rail,
-body:not([data-mode="tour"]) .transport,
-body:not([data-mode="tour"]) .scrub-tip { display: none; }
+/* body[data-tour]: the tour is on and the view is Map or Lanes */
+body:not([data-tour]) main { --rail-w: 0px; }
+body:not([data-tour]) .rail { display: none; }
 body:not([data-mode="map"]) .maptools,
 body:not([data-mode="map"]) .kp { display: none; }
 body:not([data-mode="lanes"]) .lrail { display: none; }
 
 /* mode switch (top of the side panel) */
 .side-top { display: flex; align-items: center; gap: 20px; }
-.modesw { position: relative; display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding: 4px; border-radius: 16px; background: var(--paper); border: 1px solid var(--line-2); }
-.modesw .mind { position: absolute; left: 0; right: 0; top: 0; margin: 0 4px; height: 36px; border-radius: 11px; background: var(--accent); box-shadow: var(--shadow-sm); pointer-events: none;
+/* the views (a radio group with a selection that slides) and, under a rule, the tour's switch: rows of one shape */
+.viewbox { margin-top: 8px; padding: 4px; border-radius: 16px; background: var(--paper); border: 1px solid var(--line-2); }
+.modesw { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.modesw .mind { position: absolute; left: 0; right: 0; top: 0; height: 36px; border-radius: 11px; background: var(--accent); box-shadow: var(--shadow-sm); pointer-events: none;
   transition: transform 0.32s cubic-bezier(0.32, 0.72, 0.24, 1), height 0.32s cubic-bezier(0.32, 0.72, 0.24, 1); }
 .modesw .mind.still { transition: none; }
-.modesw button {
+.modesw button, .tour-sw {
   all: unset; box-sizing: border-box; position: relative; cursor: pointer; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 10px;
   min-height: 36px; padding: 6px 10px; border-radius: 11px; font-weight: 700; font-size: 13.5px; color: var(--ink-2); white-space: nowrap; transition: color 0.2s;
 }
-.modesw button .mrow-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.modesw button .mrow-h { margin-left: 8px; font-weight: 500; font-size: 12px; color: var(--muted); transition: color 0.2s; }
+.modesw button .mrow-l, .tour-sw .mrow-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.modesw button .mrow-h, .tour-sw .mrow-h { margin-left: 8px; font-weight: 500; font-size: 12px; color: var(--muted); transition: color 0.2s; }
 .modesw button[aria-checked="true"] .mrow-h { color: var(--on-accent); opacity: 0.75; }
+.tour-sw { width: 100%; grid-template-columns: 18px minmax(0, 1fr) auto auto; margin-top: 5px; }
+.tour-sw::before { content: ""; position: absolute; left: 6px; right: 6px; top: -3px; border-top: 1px solid var(--line); }
+.tour-sw svg { width: 16px; height: 16px; flex: none; }
+.tour-sw kbd { border: 0; background: transparent; padding: 0; color: var(--faint); font-size: 10.5px; }
+.tour-sw:hover { color: var(--accent-ink); background: var(--accent-soft); }
+.tour-sw[aria-checked="true"] { color: var(--accent-ink); }
+.tour-sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .modesw .mind { transition: none; } }
 @container dock (max-width: 300px) {
-  .modesw button kbd { display: none; }
+  .modesw button kbd, .tour-sw kbd { display: none; }
   .stops button { font-size: 11.5px; padding: 1px 2px; }
 }
 
-/* resizable panels: a grip on the inner edge of the story rail (Tour) and of the side panel */
+/* resizable panels: a grip on the inner edge of the story rail (the tour) and of the side panel */
 main { position: relative; }
 .grip { position: absolute; top: 0; bottom: 0; width: 12px; z-index: 20; cursor: col-resize; touch-action: none; outline: none; }
 .rail-grip { left: var(--rail-w); margin-left: -6px; }
 .dock-grip { right: var(--dock-w); margin-right: -6px; }
-body:not([data-mode="tour"]) .rail-grip { display: none; }
+body:not([data-tour]) .rail-grip { display: none; }
 .grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; background: transparent; transition: background 0.15s; }
 .grip:hover::after, .grip.drag::after, .grip:focus-visible::after { background: var(--accent); }
 body.resizing, body.resizing * { cursor: col-resize !important; user-select: none; }
@@ -586,17 +608,24 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   border-radius: 999px; font-weight: 700; font-size: 13px; color: var(--ink-2);
 }
 .tgl:hover { background: var(--accent-soft); color: var(--accent-ink); }
-.tgl .sw { width: 28px; height: 16px; border-radius: 999px; background: var(--line-2); position: relative; transition: background 0.2s; flex: none; }
-.tgl .sw::after {
+.tgl .sw, .tour-sw .sw { width: 28px; height: 16px; border-radius: 999px; background: var(--line-2); position: relative; transition: background 0.2s; flex: none; }
+.tgl .sw::after, .tour-sw .sw::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--paper);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.2s;
 }
-.tgl[aria-checked="true"] .sw { background: var(--accent); }
-.tgl[aria-checked="true"] .sw::after { transform: translateX(12px); }
+.tgl[aria-checked="true"] .sw, .tour-sw[aria-checked="true"] .sw { background: var(--accent); }
+.tgl[aria-checked="true"] .sw::after, .tour-sw[aria-checked="true"] .sw::after { transform: translateX(12px); }
 .tgl[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .tgl[aria-disabled="true"]:hover { background: none; color: var(--ink-2); }
 .tgl small { font-weight: 600; color: var(--muted); font-size: 12px; margin-left: -3px; }
 .tgl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tgl[hidden] { display: none; } /* all: unset above would show it */
+/* a narrow stage (the tour's rail beside the side panel): the filter bar stays inside it */
+@container stage (width < 700px) {
+  .maptools { max-width: calc(100% - 24px); }
+  .tgl { padding: 5px 10px 5px 6px; gap: 6px; font-size: 12.5px; }
+  .tgl small { display: none; }
+}
 
 /* Map overview (minimap) */
 .kp {
@@ -629,6 +658,17 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .lh.collapsed { padding-top: 0; display: flex; align-items: center; }
 .lh.collapsed .row { width: 100%; }
 .lh.collapsed .desc, .lh.short .desc, .lh.collapsed .gath { display: none; }
+/* a narrow stage: the lane headers keep 160px (LRAIL_NARROW_W in the script), a title over its counts */
+@container stage (width < 700px) {
+  .lrail { width: 160px; }
+  body[data-mode="lanes"] .empty-filter { inset: 0 0 0 160px; }
+  .lall, .lh { padding: 0 10px 0 12px; }
+  .lall .n, .lh .desc, .lh .gath, .lh .rel, .lh.collapsed .mcounts { display: none; }
+  .lh { padding-top: 10px; }
+  .lh .row { flex-wrap: wrap; height: auto; row-gap: 3px; }
+  .lh .t { flex: 1 0 100%; font-size: 13px; }
+  .lh .mcounts { margin-left: 0; }
+}
 .lh.collapsed .t { font-weight: 650; font-size: 13px; color: var(--muted); }
 .lh.focused { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 .lh.focused .t { color: var(--ink); }
@@ -692,22 +732,12 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .elabel.nofit { opacity: 0 !important; }
 #cam.map .elabel.amb { opacity: 0; }
 
-/* inspector additions: connection inspector, story list (Lanes), descendant excerpts */
-.story { list-style: none; padding: 0; margin: 4px 0 12px; display: flex; flex-direction: column; gap: 2px; }
-.story button {
-  all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; width: 100%;
-  padding: 8px; border-radius: 12px;
-}
-.story button:hover { background: var(--accent-soft); }
-.story button:focus-visible { outline: 2px solid var(--accent); }
-.story .n {
-  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 12.5px; background: var(--paper);
-  border: 1.5px solid var(--line-2); color: var(--ink-2); font-variant-numeric: tabular-nums;
-}
-.story button > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.story b { display: block; font-size: 13.5px; line-height: 1.35; color: var(--ink); padding-top: 3px; }
-.story .d { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.i-tip { color: var(--muted); font-size: 12.5px; margin: 0 0 14px; }
+/* inspector additions: the tour's button (Map and Lanes, tour off), descendant excerpts */
+.btn.tour-cta { display: flex; width: 100%; margin: 0 0 18px; background: var(--accent-soft); border-color: var(--accent-ring); color: var(--accent-ink); }
+.btn.tour-cta:hover { border-color: var(--accent); }
+.btn.tour-cta small { font-size: 12px; font-weight: 600; opacity: 0.8; white-space: nowrap; }
+.btn.tour-cta kbd { margin-left: auto; }
+@container dock (max-width: 300px) { .btn.tour-cta small { display: none; } }
 .excerpt + .excerpt { margin-top: 10px; }
 .excerpt .xh { display: flex; gap: 7px; align-items: center; margin: 0 0 5px; font-size: 12.5px; }
 .excerpt .xh .g { width: 16px; height: 16px; font-size: 11px; }
@@ -771,7 +801,6 @@ body[data-mode="patterns"] #lens, body[data-mode="patterns"] #concept-panel, bod
 .drow b { font-weight: 600; }
 .drow small { display: block; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cnt { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.nbar { display: block; height: 5px; border-radius: 3px; background: var(--accent); opacity: 0.6; margin-top: 3px; }
 .pbox { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; box-shadow: var(--shadow-sm); }
 /* Patterns */
 .alt-doc { padding: 22px 26px 60px; max-width: 1420px; }
@@ -785,6 +814,7 @@ body[data-mode="patterns"] #lens, body[data-mode="patterns"] #concept-panel, bod
 .pmix-legend span { display: inline-flex; gap: 6px; align-items: center; }
 .pcols, .flow-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
 @media (max-width: 1180px) { .pcols, .flow-wrap { grid-template-columns: minmax(0, 1fr); } }
+.pcols.solo { grid-template-columns: minmax(0, 1fr); }
 .pcard { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin: 0 0 12px; box-shadow: var(--shadow-sm); transition: box-shadow 0.3s; }
 .ph { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 12px; align-items: center; margin-bottom: 10px; }
 .pnum { width: 46px; height: 46px; border-radius: 12px; display: grid; place-content: center; text-align: center; line-height: 1;
@@ -802,10 +832,6 @@ body[data-mode="patterns"] #lens, body[data-mode="patterns"] #concept-panel, bod
 .psample .p { color: var(--add-ink); }
 .pinst { display: flex; flex-wrap: wrap; gap: 5px; }
 .pmap { margin-top: 8px; }
-.pautos { padding: 8px 10px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; }
-.pautos .arow { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: 12px; padding: 2px 0; }
-.pautos code { font: 11.5px var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
-.pautos .n { color: var(--muted); text-align: right; }
 /* Migration */
 .flow svg { width: 100%; display: block; }
 .flow-h { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 0 6px 6px; }
@@ -901,10 +927,22 @@ body[data-psmax="1"] .psb { cursor: pointer; }
 <body>
 <header class="hdr" id="hdr"></header>
 <main id="app">
-  <aside class="rail" id="rail" aria-label="Story">
-    <div class="rail-h"><span class="kicker">The story</span><span class="count" id="rail-count"></span></div>
+  <aside class="rail" id="rail" aria-label="The tour">
+    <div class="rail-h">
+      <div class="rail-top">
+        <span class="kicker">The story</span><span class="count" id="rail-count"></span>
+        <button class="xbtn" id="t-close" type="button" data-tour-toggle="1" aria-label="Close the tour" title="Close the tour (T)"></button>
+      </div>
+      <div class="transport" id="transport" role="group" aria-label="Tour controls">
+        <button class="tbtn" id="t-prev" type="button" aria-label="Previous step" title="Previous step (←)"></button>
+        <button class="tbtn play" id="t-play" type="button" aria-label="Play the tour" title="Autoplay (P)"></button>
+        <button class="tbtn" id="t-next" type="button" aria-label="Next step" title="Next step (→ or Space)"></button>
+        <div class="scrub" id="scrub" role="slider" aria-label="Tour progress" tabindex="-1"></div>
+      </div>
+      <div class="scrub-tip" id="scrub-tip"></div>
+    </div>
     <ol class="steps" id="steps"></ol>
-    <div class="rail-f"><span><kbd>←</kbd> <kbd>→</kbd> <kbd>Space</kbd> step</span><span><kbd>P</kbd> autoplay</span><span><kbd>Esc</kbd> clear</span></div>
+    <div class="rail-f"><span><kbd>←</kbd> <kbd>→</kbd> step</span><span><kbd>P</kbd> autoplay</span><span><kbd>F</kbd> frame</span><span><kbd>T</kbd> close</span></div>
   </aside>
   <section class="stage" id="stage" aria-label="Architecture diagram">
     <svg id="canvas" role="img" aria-label="Diagram of the pull request's changes">
@@ -925,14 +963,6 @@ body[data-psmax="1"] .psb { cursor: pointer; }
     <div class="alt" id="alt" hidden></div>
     <div class="lrail" id="lrail" aria-label="Concept lanes"><div class="lall" id="lall" role="button" tabindex="0"></div><div id="lheads"></div></div>
     <div class="maplabels" id="maplabels" aria-hidden="true"></div>
-    <div class="transport" id="transport">
-      <button class="tbtn" id="t-prev" type="button" aria-label="Previous step" title="Previous step (←)"></button>
-      <button class="tbtn play" id="t-play" type="button" aria-label="Play the tour" title="Autoplay (P)"></button>
-      <button class="tbtn" id="t-next" type="button" aria-label="Next step" title="Next step (→ or Space)"></button>
-      <div class="scrub" id="scrub" role="slider" aria-label="Tour progress" tabindex="-1"></div>
-      <span class="tcount" id="t-count"></span>
-    </div>
-    <div class="scrub-tip" id="scrub-tip"></div>
     <div class="maptools" id="maptools" role="group" aria-label="Map filters">
       <button type="button" class="tgl" id="tg-changed" role="switch" aria-checked="false" title="Hide unchanged context boxes and lay the map out again"><span class="sw" aria-hidden="true"></span>Changed only</button>
       <button type="button" class="tgl" id="tg-hide" role="switch" aria-checked="false" title="Remove boxes outside the concept lens and lay the map out again (otherwise they only fade)"><span class="sw" aria-hidden="true"></span>Hide others<small id="tg-hide-hint"></small></button>
@@ -953,7 +983,10 @@ body[data-psmax="1"] .psb { cursor: pointer; }
   <aside class="dock" id="dock" aria-label="View, lens and inspector">
     <section class="panel" id="view-panel">
       <div class="sec-h"><span class="kicker">View</span></div>
-      <div class="modesw" id="modesw" role="radiogroup" aria-label="View"></div>
+      <div class="viewbox">
+        <div class="modesw" id="modesw" role="radiogroup" aria-label="View"></div>
+        <button type="button" class="tour-sw" id="tour-sw" role="switch" aria-checked="false" data-tour-toggle="1"></button>
+      </div>
     </section>
     <section class="panel" id="lens">
       <div class="sec-h"><span class="kicker">Detail</span></div>

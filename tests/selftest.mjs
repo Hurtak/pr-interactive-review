@@ -4,7 +4,8 @@
 //   2. the change analysis and validator on the "code" fixture (line counts GitHub lists as +0 −0, a pattern that
 //      claims its files' lines, which files the page embeds first, excerpts out of order or in two hunks)
 //   3. synthetic graphs, rendered without validation (with their change analysis when they have a diff) and run
-//      through scripts/check.mjs (all views, levels, dark mode, filters, the Tour walk, Pseudocode's code rows)
+//      through scripts/check.mjs (all views, levels, dark mode, filters, the tour walk in Map and Lanes,
+//      Pseudocode's code rows)
 //   4. the "code" fixture's Pseudocode blocks in Chrome: folded imports and file heads, the hunk an excerpt names,
 //      no code for a generated file, a change outside the file's symbols
 //   5. every saved case under tests/cases: its page matches case.json and its pseudocode.json matches the page
