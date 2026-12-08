@@ -1,0 +1,23 @@
+{
+  "repository": "microsoft/vscode",
+  "number": 348751,
+  "url": "https://github.com/microsoft/vscode/pull/348751",
+  "title": "Remove the legacy extension-host Copilot CLI provider and its @github/copilot SDK",
+  "headSha": "8d6409f39c291e0b41807f2ba3b40b0a160f9e0a",
+  "mergeBaseSha": "b755f682b2043ac800357c416dd488cf6d2aace4",
+  "additions": 268,
+  "deletions": 44681,
+  "state": "merged",
+  "changedFiles": 132,
+  "expectedDiffSource": "git",
+  "githubPerFileTotals": {
+    "additions": 256,
+    "deletions": 32905,
+    "filesWithZeroCountsDespiteTextChanges": 19
+  },
+  "coverage": [
+    "Use a matching VS Code checkout when GitHub rejects the unified diff at its line limit.",
+    "Verify that deleted source and dependencies are included, with citations at the base commit for removed behavior.",
+    "Summarize large deletions separately from the remaining Agent Host integration and build changes."
+  ]
+}

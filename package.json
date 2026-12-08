@@ -4,10 +4,20 @@
   "type": "module",
   "description": "Build and verify single-file interactive GitHub pull request reviews.",
   "scripts": {
-    "cases": "bash tests/run-cases.sh"
+    "prepare": "vite build",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p app/page/tsconfig.json",
+    "test": "npm run typecheck && npm run build && node tests/harness/selftest.ts",
+    "cases": "npm run build && node tests/harness/run-cases.ts",
+    "cases:rebuild": "npm run build && node tests/harness/rebuild-cases.ts"
   },
   "dependencies": {
     "elkjs": "0.12.1",
-    "playwright-core": "1.65.1"
+    "playwright-core": "1.65.1",
+    "vite": "^8.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   }
 }

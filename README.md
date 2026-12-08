@@ -7,7 +7,7 @@ Turn a GitHub pull request into one offline HTML file. Explore connections in Ma
 ## Prerequisites
 
 - Git
-- Node.js 20 or newer with npm
+- Node.js 22.18 or newer with npm (runs the TypeScript scripts directly)
 - GitHub CLI (`gh`), signed in to an account that can see the PR (fetches the PR's details and diff)
 - Google Chrome (the skill opens each page it builds in headless Chrome to check it and take screenshots)
 
@@ -18,7 +18,7 @@ git clone https://github.com/Hurtak/pr-interactive-review.git ~/.agents/skills/p
 npm ci --prefix ~/.agents/skills/pr-interactive-review
 ```
 
-For Claude Code, use `~/.claude/skills/pr-interactive-review` as the destination in both commands.
+`npm ci` installs dependencies and builds `app/page/dist/app.js` automatically via `prepare`. After pulling updates, run `npm run build --prefix ~/.agents/skills/pr-interactive-review` (or `npm ci`) to refresh the bundle. For Claude Code, use `~/.claude/skills/pr-interactive-review` as the destination in both commands.
 
 ## Use
 
@@ -28,6 +28,17 @@ In Codex, invoke the skill with a GitHub PR URL. In Claude Code, use `/pr-intera
 $pr-interactive-review https://github.com/owner/repo/pull/123
 ```
 
-## Test
+## Layout
 
-`node tests/selftest.mjs` builds synthetic reviews and checks them in Chrome. `npm run cases` has Claude Opus rerun the skill on each saved PR under `tests/cases/` (or only the cases you name, as in `npm run cases -- t3code/pr-49354`), then checks each new page against its `case.json` and rewrites the case's `pseudocode.json`. [tests/run-cases.sh](tests/run-cases.sh) lists its settings.
+- `SKILL.md` — skill instructions and graph rules; [app/pr-graph.ts](app/pr-graph.ts) holds the shared TypeScript contract.
+- `app/` — Node CLI commands (`fetch.ts`, `skeleton.ts`, `validate.ts`, `build.ts`, `check.ts`, `graph-kit.ts`), internal helpers (`app/lib/`), and the browser page (`app/page/`, bundled with Vite).
+- `tests/harness/` — self-test, synthetic fixtures, case verifier, case rebuilder, and the Claude case runner (`run-cases.ts` + `case-prompt.md`).
+- `tests/cases/<repo>-<size>-<description>/` — saved PR test cases, each with `output/review.html` and `metadata/` (`case.json`, `graph.json`, `changes.json`, `pseudocode.json`, plus `run.json` and `report.md` after regeneration).
+
+## Test & Development
+
+- `npm run typecheck` — runs `tsc --noEmit` across the app, browser page, and test harness.
+- `npm run build` — bundles `app/page/` with Vite into `app/page/dist/app.js`.
+- `npm test` — typechecks, builds the page bundle, runs synthetic reviews in Chrome, and verifies every saved case under `tests/cases/`.
+- `npm run cases` — runs the Claude CLI with [tests/harness/case-prompt.md](tests/harness/case-prompt.md) on every saved case (or specific cases, e.g. `npm run cases -- t3code-small-pin-favorite-environments`), verifies each page, and writes `output/review.html` and `metadata/`. See [tests/harness/run-cases.ts](tests/harness/run-cases.ts) for environment settings.
+- `npm run cases:rebuild` — rebuilds every saved `output/review.html` from its `metadata/graph.json` and `metadata/changes.json` using the current page bundle.

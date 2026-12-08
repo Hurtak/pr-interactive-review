@@ -1,0 +1,4609 @@
+{
+  "pr": {
+    "number": 49354,
+    "title": "feat: pin favorite environments so they stay at the top",
+    "url": "https://github.com/pingdotgg/t3code/pull/49354",
+    "author": "t3dotgg",
+    "state": "MERGED",
+    "isDraft": false,
+    "mergedAt": "2026-12-06T09:42:37Z",
+    "baseRef": "main",
+    "headSha": "f5828e60c05212babd1cafe5696eaf1376f286bb",
+    "baseSha": "8623a6c9c60fe6c6014081c29e14f27992c40fdc",
+    "additions": 2177,
+    "deletions": 390,
+    "changedFiles": 95,
+    "summary": "Adds pinned environments: a pin stored in each device's connection catalog moves an environment to the top of every environment list and picker on web, desktop, mobile and mobile-nitro. The shared client-runtime registry gains setPinned, which updates the store, its in-memory set and the live entry without tearing down sessions, and its presentation atoms order pinned first. Each app adds pin toggles and Pinned / Other sections, and re-sorts implicit defaults with a base order so a pin changes order, not where work runs. Check the registry's platform-takeover path, the order-sensitive mapsEqual, and the default sites the PR did not adjust.",
+    "pseudocode": " user toggles a pin (web picker row, thread.pin, settings, mobile row)\n+   environmentCatalog.setPinned({ environmentId, pinned })\n+     EnvironmentRegistry.setPinned under the lease lock, no reconnect\n+       ConnectionRegistrationStore.setPinned → catalog.pinnedEnvironmentIds\n+       entries[id] = { ...entry, pinned }\n registry start\n+   seed pins from storage.listPinned\n platform takeover of a saved environment\n-   registrations.remove(id)\n+   registrations.remove(id, { preservePin: true })\n presentation / summary atoms\n-   catalog insertion order\n+   orderPinnedEnvironmentsFirst(entries, entry.pinned)\n+ lists and pickers: Pinned section, separator, pin toggle\n+ implicit defaults: re-sorted by base order, ignoring pins"
+  },
+  "concepts": [
+    {
+      "id": "ui",
+      "label": "UI",
+      "description": "Pin buttons, the thread.pin shortcut and Pinned / Other environments sections in web, mobile and Nitro environment pickers and settings.",
+      "pseudocode": " for each environment row in pickers and settings\n+  show pin toggle (filled when pinned)\n+  on toggle or thread.pin shortcut: setPinned(id, !pinned)\n- list environments in one block\n+ list pinned first, separator or \"Pinned\" heading\n+ then \"Other environments\"\n+ keep row order frozen while a menu is open"
+    },
+    {
+      "id": "ordering",
+      "label": "Pinned-first order",
+      "description": "orderPinnedEnvironmentsFirst and per-picker sorts move pinned environments to the top, while implicit defaults keep the old base order.",
+      "pseudocode": " environments = catalog entries\n- in catalog order\n+ orderPinnedEnvironmentsFirst(entries, e => e.pinned)\n picker sort\n- primary first, then label\n+ pinned first, then primary, then label, then id\n default target (no explicit choice)\n- first item of the picker list\n+ first item of the base order, pins ignored"
+    },
+    {
+      "id": "frontend",
+      "label": "Client state",
+      "description": "The EnvironmentRegistry and atom layer gain setPinned, carry pinned on catalog entries and re-emit presentations when pins change.",
+      "pseudocode": "+ environmentCatalog.setPinned({ environmentId, pinned })\n+   registry.setPinned under the environment's lease lock\n+     registrations.setPinned(id, pinned)\n+     pinnedEnvironmentIds Ref += / -= id\n+     entries[id] = { ...entry, pinned }\n   session lease kept: no disconnect\n+ summary.isPinned = entry.pinned === true"
+    },
+    {
+      "id": "database",
+      "label": "Catalog storage",
+      "description": "The device's connection catalog document stores pinnedEnvironmentIds, read and written by the web, desktop, mobile and Nitro storage layers.",
+      "pseudocode": " ConnectionCatalogDocument\n+  pinnedEnvironmentIds: EnvironmentId[] (decodes as [])\n+ listPinned = read(doc).pinnedEnvironmentIds\n+ setPinned(id, on) = update(doc, setConnectionPinnedInCatalog)\n remove(id)\n+  drops id from pinnedEnvironmentIds\n+  unless { preservePin: true } (platform takeover)"
+    },
+    {
+      "id": "i18n",
+      "label": "Translations",
+      "description": "Eleven web and eleven mobile translation catalogs gain the Pin, Unpin, Pinned and Other environments strings.",
+      "pseudocode": " translations/<locale>.json\n+ \"Pin\", \"Unpin\", \"Pin {label}\", \"Unpin {label}\"\n+ \"Pinned\", \"Other environments\"\n+ \"Could not pin environment\", list/set pinned errors"
+    },
+    {
+      "id": "tests",
+      "label": "Tests",
+      "description": "Registry, catalog document, presentation and picker tests cover pin persistence, platform takeover, pinned-first order and keyboard pinning.",
+      "pseudocode": "+ registry: pin keeps sessions, survives platform takeover\n+ catalog: pin/unpin is idempotent, removal clears pin\n+ presentation: pinned first, re-emits on pin change\n+ provider options: pinned first, default stays primary\n+ selector: pointer and thread.pin pin without closing\n+ mocks and fixtures gain listPinned/setPinned/isPinned"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "svc:web",
+      "parent": null,
+      "level": 0,
+      "kind": "client",
+      "label": "Web app",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "apps/web: environment pickers, settings and the command palette gain pin toggles and pinned-first order; the catalog storage layer persists pins.",
+      "pseudocode": " environment pickers (composer, run context, scope, usage)\n+  pin button per row, thread.pin shortcut on highlighted row\n+  pinned rows first, separator before the rest\n Settings → Environments\n+  Pin / Unpin in row and menu, Pinned / Other headings\n implicit defaults (provider, add project, scope)\n+  computed from base order, so pins do not move them\n catalog storage\n+  listPinned / setPinned on IndexedDB or desktop bridge"
+    },
+    {
+      "id": "svc:desktop",
+      "parent": null,
+      "level": 0,
+      "kind": "service",
+      "label": "Desktop app",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "apps/desktop holds the encrypted connection catalog for the desktop renderer; its saved-environment migration now writes an empty pinnedEnvironmentIds.",
+      "pseudocode": " migrateSavedEnvironmentRecords()\n   return { targets, credentials, disabledEnvironmentIds: [],\n+           pinnedEnvironmentIds: [] }"
+    },
+    {
+      "id": "svc:mobile",
+      "parent": null,
+      "level": 0,
+      "kind": "client",
+      "label": "Mobile app",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "apps/mobile (React Native): connection and settings screens split environments into Pinned and Other, rows get a pin toggle, pickers order pinned first.",
+      "pseudocode": " Connections / Settings → Environments\n- one environment list\n+ \"Pinned\" list, then \"Other environments\"\n+ pin toggle on local and cloud rows\n+ Pin switch on the environment detail screen\n new task, add project, archive, home filter pickers\n+ orderPinnedEnvironmentsFirst(...)\n+ catalog storage: listPinned / setPinned"
+    },
+    {
+      "id": "svc:mobile-nitro",
+      "parent": null,
+      "level": 0,
+      "kind": "client",
+      "label": "Mobile Nitro app",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "apps/mobile-nitro: the same pin toggle and Pinned / Other sections in its settings and new-chat picker, with defaults kept on catalog order.",
+      "pseudocode": " Environments screen\n+ PINNED card (local and cloud), then OTHER / cloud rows\n environment rows and detail screen\n+ pin icon button, Pin toggle row\n new chat / add project pickers\n+ pinned first\n+ default target from catalog order or label order\n+ catalog storage: listPinned / setPinned"
+    },
+    {
+      "id": "lib:client-runtime",
+      "parent": null,
+      "level": 0,
+      "kind": "library",
+      "label": "client-runtime",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "packages/client-runtime: the shared EnvironmentRegistry, catalog document and presentation atoms every client uses; it owns the pin state and the pinned-first order.",
+      "pseudocode": "+ catalog document: pinnedEnvironmentIds\n+ stores: listPinned, setPinned, remove(id, { preservePin })\n+ registry.setPinned(id, pinned): store, Ref, entries, lease\n registry.register / installPlatformRegistration\n+  re-apply pinned flag; takeover keeps the stored pin\n presentation atoms\n- iterate catalog in insertion order\n+ orderPinnedEnvironmentsFirst; isPinned on summaries"
+    },
+    {
+      "id": "store:indexeddb",
+      "parent": null,
+      "level": 0,
+      "kind": "storage",
+      "label": "Browser IndexedDB",
+      "status": "unchanged",
+      "concepts": [
+        "database"
+      ],
+      "summary": "The browser build of the web app keeps the connection catalog in IndexedDB.",
+      "evidence": [
+        {
+          "path": "apps/web/src/connection/storage.ts",
+          "side": "head",
+          "line": 181,
+          "text": "indexedDB.open(DATABASE_NAME, DATABASE_VERSION)"
+        }
+      ]
+    },
+    {
+      "id": "store:secure-storage",
+      "parent": null,
+      "level": 0,
+      "kind": "storage",
+      "label": "Device secure storage",
+      "status": "unchanged",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Both mobile apps keep the catalog document under one secure-storage key on the device (CONNECTION_CATALOG_KEY).",
+      "evidence": [
+        {
+          "path": "apps/mobile/src/connection/catalog-store.ts",
+          "side": "head",
+          "line": 94,
+          "text": "yield* setItem(CONNECTION_CATALOG_KEY, encoded)"
+        }
+      ]
+    },
+    {
+      "id": "mod:web/pickers",
+      "parent": "svc:web",
+      "level": 1,
+      "kind": "module",
+      "label": "Environment pickers",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Composer environment selector, run-context menu, command palette, usage filter and add-project dialog: pin toggles, separators and pinned-first order.",
+      "pseudocode": " BranchToolbarEnvironmentSelector, RunContextSelector, Usage\n+ order = useOrderWhileOpen(environments, id, open)\n+ row: <ProjectPinButton onToggle=setPinned(id, !pinned)>\n+ popup onKeyDown: handleHighlightedPinKeyDown(...)\n+ isPinnedSectionBoundary(i) → <Separator/>\n CommandPalette add-project environments\n+ sort pinned first; default = base order (primary, label)\n AddProjectToMachineDialog\n- default target = targets[0]\n+ default target = first by label, then id"
+    },
+    {
+      "id": "mod:web/settings",
+      "parent": "svc:web",
+      "level": 1,
+      "kind": "module",
+      "label": "Settings",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Settings → Environments list and map, the settings scope picker and the provider settings environment list.",
+      "pseudocode": " Environments list\n+ \"Pinned\" heading, pinned rows, \"Other environments\"\n+ SavedBackendListRow: pin icon button + Pin/Unpin menu item\n scope picker (ScopeMenu)\n+ environment options carry pin; pin button; separator\n useResolvedSettingsScope\n+ implicit scope target from catalog order, not pinned order\n provider settings\n+ options pinned first; selected default by base order"
+    },
+    {
+      "id": "mod:web/hooks",
+      "parent": "svc:web",
+      "level": 1,
+      "kind": "module",
+      "label": "Pin hooks",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "useEnvironmentPin (new) plus the add-project and project-environment hooks that now sort pinned first.",
+      "pseudocode": "+ useSetEnvironmentPinned() → (id, pinned) => command\n+   on failure: toast \"Could not pin/unpin environment\"\n+ handleHighlightedPinKeyDown: thread.pin on highlighted row\n+ isPinnedSectionBoundary(items, i): first unpinned after pins\n useAddProjectTargets, useLogicalProjectEnvironments\n- sort by label (primary first)\n+ sort pinned first, then primary, label, id"
+    },
+    {
+      "id": "mod:web/state",
+      "parent": "svc:web",
+      "level": 1,
+      "kind": "module",
+      "label": "Environment state",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Web EnvironmentPresentation and usage statuses expose pinned from the catalog entry.",
+      "pseudocode": " projectEnvironmentPresentation(p)\n+  pinned: p.entry.pinned === true\n usageByWindowAtom statuses\n+  pinned: presentation.entry.pinned === true"
+    },
+    {
+      "id": "mod:web/connection",
+      "parent": "svc:web",
+      "level": 1,
+      "kind": "module",
+      "label": "Catalog storage",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "The web persistence layer implements listPinned and setPinned over the catalog document.",
+      "pseudocode": "+ listPinned = catalog.read → doc.pinnedEnvironmentIds\n+ setPinned(id, pinned) =\n+   catalog.update(doc => setConnectionPinnedInCatalog(doc, …))\n- remove(id) → removeConnectionFromCatalog(doc, id)\n+ remove(id, options) → removeConnectionFromCatalog(…, options)\n+ errors: list-pinned-targets, set-connection-pinned"
+    },
+    {
+      "id": "mod:web/i18n",
+      "parent": "svc:web",
+      "level": 1,
+      "kind": "module",
+      "label": "Web translations",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Eleven web locale catalogs gain 12 pin strings each.",
+      "pseudocode": "+ \"Pin\" / \"Unpin\" (verb, pin an environment)\n+ \"Pinned\" / \"Other environments\" headings\n+ \"Could not pin environment\", \"Failed to unpin …\"\n+ \"Could not list pinned targets: {cause}\""
+    },
+    {
+      "id": "mod:desktop/app",
+      "parent": "svc:desktop",
+      "level": 1,
+      "kind": "module",
+      "label": "Catalog store",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "DesktopConnectionCatalogStore: the encrypted catalog file behind the desktop renderer's bridge.",
+      "pseudocode": " migrateSavedEnvironmentRecords → catalog document\n+   pinnedEnvironmentIds: []"
+    },
+    {
+      "id": "mod:mobile/connections-ui",
+      "parent": "svc:mobile",
+      "level": 1,
+      "kind": "module",
+      "label": "Connection screens",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Connections route, local and cloud environment rows and the connection controller: pin toggles and Pinned / Other sections.",
+      "pseudocode": "+ useConnectionController.setEnvironmentPinned → command\n ConnectionsRouteScreen\n- <LocalEnvironmentList environments=all>\n+ \"Pinned\" list + \"Other environments\" list\n+ draftUrls held here, so an edit survives a pin move\n ConnectionEnvironmentRow, CloudEnvironmentRowShell\n+ pin Pressable (pin symbol, a11y Pin/Unpin label)"
+    },
+    {
+      "id": "mod:mobile/settings",
+      "parent": "svc:mobile",
+      "level": 1,
+      "kind": "module",
+      "label": "Settings screens",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Settings → Environments splits pinned (local and cloud) from the rest; the detail screen gets a Pin switch.",
+      "pseudocode": " SettingsEnvironmentsRouteScreen\n+ pinned = local.pinned + cloud.pinned\n+ \"Pinned\" list, \"Other environments\", unpinned cloud rows\n EnvironmentDetail\n+ SettingsSwitchRow \"Pin\" → onSetEnvironmentPinned(id, v)"
+    },
+    {
+      "id": "mod:mobile/pickers",
+      "parent": "svc:mobile",
+      "level": 1,
+      "kind": "module",
+      "label": "Environment pickers",
+      "status": "modified",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "New-task environment picker, add-project, archive and home filter lists order pinned first; add-project's default keeps label order.",
+      "pseudocode": " NewTaskEnvironmentPickerRouteScreen\n+ \"Pinned\" rows (pin toggle), \"Other environments\" rows\n NewTaskFlowProvider.environments\n+ orderPinnedEnvironmentsFirst(result)\n AddProjectScreen\n+ options sorted by pinnedRank, label, id\n- default = first connectable option\n+ default = first connectable by label, id\n archive header, home filter\n+   orderPinnedEnvironmentsFirst(sorted by label)"
+    },
+    {
+      "id": "mod:mobile/state",
+      "parent": "svc:mobile",
+      "level": 1,
+      "kind": "module",
+      "label": "Environment state",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Mobile environment summaries and the remote registry hook expose isPinned and onSetEnvironmentPinned.",
+      "pseudocode": "+ ConnectedEnvironmentSummary.isPinned\n+ EnvironmentPresentation.pinned = entry.pinned === true\n+ useRemoteConnections().onSetEnvironmentPinned(id, pinned)"
+    },
+    {
+      "id": "mod:mobile/connection",
+      "parent": "svc:mobile",
+      "level": 1,
+      "kind": "module",
+      "label": "Catalog storage",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "The mobile persistence layer implements listPinned and setPinned over the secure-storage catalog.",
+      "pseudocode": "+ listPinned = catalog.read → doc.pinnedEnvironmentIds\n+ setPinned = catalog.update(setConnectionPinnedInCatalog)\n+ remove(id, options) passes preservePin through"
+    },
+    {
+      "id": "mod:mobile/i18n",
+      "parent": "svc:mobile",
+      "level": 1,
+      "kind": "module",
+      "label": "Mobile translations",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Eleven mobile locale catalogs gain 10 pin strings each.",
+      "pseudocode": "+ \"Pinned\", \"Other environments\", \"Pin\"\n+ \"Pinned environments come first in environment pickers.\"\n+ \"Pin {environment}\" / \"Unpin {environment}\""
+    },
+    {
+      "id": "mod:nitro/settings",
+      "parent": "svc:mobile-nitro",
+      "level": 1,
+      "kind": "module",
+      "label": "Settings screens",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Nitro Environments screen, environment rows, detail screen and archive list: pin toggles, a PINNED card and pinned-first order.",
+      "pseudocode": "+ setEnvironmentPinned(id, pinned) → runAtomCommand(setPinned)\n EnvironmentsScreen\n+ pinned = presentations with entry.pinned (local + cloud)\n+ PINNED card, then OTHER ENVIRONMENTS card, cloud rows\n- empty state when no local environments\n+ empty state only when nothing at all is listed\n+ rows: pin Pressable; detail screen: Pin ToggleRow\n+ ArchiveScreen: orderPinnedEnvironmentsFirst"
+    },
+    {
+      "id": "mod:nitro/pickers",
+      "parent": "svc:mobile-nitro",
+      "level": 1,
+      "kind": "module",
+      "label": "Pickers & routing",
+      "status": "modified",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "New-chat environment picker, add-project screens and scheduled-task routing: pinned first in lists, defaults from catalog or label order.",
+      "pseudocode": "+ EnvironmentPicker: Pinned / Other sections, pin button\n useNewChatContext default target\n- targets.find(connected) ?? targets[0]\n+ catalog-order targets: find(connected) ?? [0]\n addProjectEnvironmentsAtom\n+ orderPinnedEnvironmentsFirst(sorted by label)\n+ resolve defaults on sortAddProjectEnvironmentsByLabel\n resolveScheduledTaskEnvironmentId\n+ fallback walks catalog order, not presentation order"
+    },
+    {
+      "id": "mod:nitro/connection",
+      "parent": "svc:mobile-nitro",
+      "level": 1,
+      "kind": "module",
+      "label": "Catalog storage",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "The Nitro persistence layer implements listPinned and setPinned over its secure-item catalog.",
+      "pseudocode": "+ TargetOperation += list-pinned-targets, set-connection-pinned\n+ listPinned = catalog.read → doc.pinnedEnvironmentIds\n+ setPinned = catalog.update(setConnectionPinnedInCatalog)\n+ remove(id, options) passes preservePin through"
+    },
+    {
+      "id": "mod:cr/connection",
+      "parent": "lib:client-runtime",
+      "level": 1,
+      "kind": "module",
+      "label": "Environment registry",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "EnvironmentRegistry gains setPinned, loads pins at start, re-applies them on register and platform takeover, and clears them on remove.",
+      "pseudocode": " make\n+  pinnedEnvironmentIds = Ref(new Set(storage.listPinned))\n register / installPlatformRegistration\n+  entry = pinned ? { ...entry, pinned: true } : entry\n-  registrations.remove(id)              (shadowed saved env)\n+  registrations.remove(id, { preservePin: true })\n removeLocked\n+   drop id from pinnedEnvironmentIds\n+ setPinned(id, pinned): lease lock, uninterruptible\n+   store → Ref → serviceScopes lease entry → entries"
+    },
+    {
+      "id": "mod:cr/platform",
+      "parent": "lib:client-runtime",
+      "level": 1,
+      "kind": "module",
+      "label": "Catalog document",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "The shared catalog document schema and its pure update functions, plus the persistence service contracts every app implements.",
+      "pseudocode": " ConnectionCatalogDocument\n+  pinnedEnvironmentIds (default [] when the key is missing)\n+ setConnectionPinnedInCatalog(doc, id, pinned)\n+   unchanged doc when already in that state; else append/drop\n- removeConnectionFromCatalog(doc, id)\n+ removeConnectionFromCatalog(doc, id, { preservePin })\n+   pinnedEnvironmentIds: preservePin ? keep : drop id\n+ ConnectionTargetStore.listPinned\n+ ConnectionRegistrationStore.setPinned"
+    },
+    {
+      "id": "mod:cr/state",
+      "parent": "lib:client-runtime",
+      "level": 1,
+      "kind": "module",
+      "label": "Presentation atoms",
+      "status": "modified",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "Presentation and summary atoms list environments pinned first and expose isPinned; the catalog atoms add a serial setPinned command.",
+      "pseudocode": "+ orderPinnedEnvironmentsFirst(items, isPinned): stable split\n presentationsAtom, environmentIdsAtom, identitiesAtom,\n environmentsAtom\n- for id of catalog.entries.keys()\n+ for [id] of orderedCatalogEntries(catalog.entries)\n mapsEqual\n- same keys and values\n+ same keys and values in the same order\n+ EnvironmentConnectionSummary.isPinned\n+ environmentCatalog.setPinned = runtime command (serial)"
+    },
+    {
+      "id": "mod:desktop/ipc",
+      "parent": "svc:desktop",
+      "level": 1,
+      "kind": "module",
+      "label": "IPC handlers",
+      "status": "unchanged",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Desktop IPC methods; setConnectionCatalog writes the renderer's catalog JSON into the desktop catalog store."
+    },
+    {
+      "id": "file:apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
+      "parent": "mod:desktop/app",
+      "level": 2,
+      "kind": "file",
+      "label": "DesktopConnectionCatalogStore.ts",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Saved-environment migration writes pinnedEnvironmentIds: [] into the new catalog document.",
+      "path": "apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/connection/storage.ts",
+      "parent": "mod:nitro/connection",
+      "level": 2,
+      "kind": "file",
+      "label": "storage.ts",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Nitro persistence layer: listPinned, setPinned and remove(id, options) over the secure-item catalog.",
+      "path": "apps/mobile-nitro/src/connection/storage.ts",
+      "language": "ts",
+      "lines": {
+        "added": 19,
+        "removed": 5
+      }
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx",
+      "parent": "mod:nitro/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "NewChatEnvironmentScreen.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "New-chat environment picker: Pinned / Other sections and a pin button per row.",
+      "path": "apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 52,
+        "removed": 12
+      }
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/newChat/newChatContext.ts",
+      "parent": "mod:nitro/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "newChatContext.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Targets carry pinned; the default target is chosen in catalog order.",
+      "path": "apps/mobile-nitro/src/features/newChat/newChatContext.ts",
+      "language": "ts",
+      "lines": {
+        "added": 11,
+        "removed": 3
+      },
+      "pseudocode": " newChatTargetsAtom\n+   pinned: environment.isPinned\n useNewChatContext default target\n- targets.find(draft) ?? targets.find(connected) ?? targets[0]\n+ defaultTargets = catalog.entries.keys() → target\n+ byId(draft) ?? defaultTargets.find(connected) ?? [0]"
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/projects/AddProjectScreens.tsx",
+      "parent": "mod:nitro/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "AddProjectScreens.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+10 −3).",
+      "path": "apps/mobile-nitro/src/features/projects/AddProjectScreens.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 10,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/projects/addProject.ts",
+      "parent": "mod:nitro/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "addProject.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Add-project environments ordered pinned first; sortAddProjectEnvironmentsByLabel for defaults.",
+      "path": "apps/mobile-nitro/src/features/projects/addProject.ts",
+      "language": "ts",
+      "lines": {
+        "added": 49,
+        "removed": 28
+      },
+      "pseudocode": " addProjectEnvironmentsAtom\n   enabled environments → AddProjectEnvironment, sort by label\n+   orderPinnedEnvironmentsFirst(…, pinnedIds.has(id))\n+ sortAddProjectEnvironmentsByLabel(envs): label, then id"
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx",
+      "parent": "mod:nitro/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "ArchiveScreen.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+12 −7).",
+      "path": "apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 12,
+        "removed": 7
+      }
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx",
+      "parent": "mod:nitro/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "EnvironmentRows.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "setEnvironmentPinned (new) plus pin buttons on connection and cloud rows.",
+      "path": "apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 32,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "parent": "mod:nitro/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "EnvironmentScreen.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+8 −2).",
+      "path": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 8,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx",
+      "parent": "mod:nitro/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "EnvironmentsScreen.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Adds a PINNED card for pinned local and cloud environments above OTHER ENVIRONMENTS and the cloud rows.",
+      "path": "apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 64,
+        "removed": 27
+      },
+      "pseudocode": "+ pinned = presentations where entry.pinned\n  local, cloud\n+   exclude pinned\n+ if pinned: PINNED heading + card(ConnectionEnvironmentRow)\n- if no local: empty state\n+ if no pinned, local or cloud: empty state\n+ else if local: OTHER ENVIRONMENTS heading (when pins) + card\n <CloudEnvironmentRows connected=cloud/>"
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/navigation/rootNavigation.ts",
+      "parent": "mod:nitro/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "rootNavigation.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Scheduled-task environment fallback walks catalog order instead of the pinned-first presentation order.",
+      "path": "apps/mobile-nitro/src/navigation/rootNavigation.ts",
+      "language": "ts",
+      "lines": {
+        "added": 15,
+        "removed": 10
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/connection/storage.ts",
+      "parent": "mod:mobile/connection",
+      "level": 2,
+      "kind": "file",
+      "label": "storage.ts",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Mobile persistence layer: listPinned, setPinned and remove(id, options) over the secure-storage catalog.",
+      "path": "apps/mobile/src/connection/storage.ts",
+      "language": "ts",
+      "lines": {
+        "added": 21,
+        "removed": 5
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/archive/ArchivedThreadsRouteScreen.tsx",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "ArchivedThreadsRouteScreen.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+16 −8).",
+      "path": "apps/mobile/src/features/archive/ArchivedThreadsRouteScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 16,
+        "removed": 8
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/connection/CloudEnvironmentRows.tsx",
+      "parent": "mod:mobile/connections-ui",
+      "level": 2,
+      "kind": "file",
+      "label": "CloudEnvironmentRows.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Cloud environment rows gain an optional pin toggle.",
+      "path": "apps/mobile/src/features/connection/CloudEnvironmentRows.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 34,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/connection/ConnectionEnvironmentRow.tsx",
+      "parent": "mod:mobile/connections-ui",
+      "level": 2,
+      "kind": "file",
+      "label": "ConnectionEnvironmentRow.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Row gains a pin Pressable and accepts a lifted draft URL.",
+      "path": "apps/mobile/src/features/connection/ConnectionEnvironmentRow.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 39,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx",
+      "parent": "mod:mobile/connections-ui",
+      "level": 2,
+      "kind": "file",
+      "label": "ConnectionsRouteScreen.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Splits connected environments into Pinned and Other lists and lifts row URL drafts so an edit survives a pin move.",
+      "path": "apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 66,
+        "removed": 10
+      },
+      "pseudocode": "+ pinned = connected.filter(isPinned); other = the rest\n+ [draftUrls, setDraftUrls] = per-environment URL drafts\n- <LocalEnvironmentList environments=connected/>\n+ if pinned: \"Pinned\" + <LocalEnvironmentList pinned/>\n+ \"Other environments\" + <LocalEnvironmentList other/>\n+   rows get draftUrl, onDraftUrlChange, onSetPinned"
+    },
+    {
+      "id": "file:apps/mobile/src/features/connection/LocalEnvironmentList.tsx",
+      "parent": "mod:mobile/connections-ui",
+      "level": 2,
+      "kind": "file",
+      "label": "LocalEnvironmentList.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+10 −1).",
+      "path": "apps/mobile/src/features/connection/LocalEnvironmentList.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 10,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/connection/environmentSections.test.ts",
+      "parent": "mod:mobile/connections-ui",
+      "level": 2,
+      "kind": "test-file",
+      "label": "environmentSections.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/mobile/src/features/connection/environmentSections.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/connection/useConnectionController.ts",
+      "parent": "mod:mobile/connections-ui",
+      "level": 2,
+      "kind": "file",
+      "label": "useConnectionController.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Adds setEnvironmentPinned via environmentCatalog.setPinned.",
+      "path": "apps/mobile/src/features/connection/useConnectionController.ts",
+      "language": "ts",
+      "lines": {
+        "added": 7,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/home/home-empty-state.test.ts",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "test-file",
+      "label": "home-empty-state.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/mobile/src/features/home/home-empty-state.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/home/home-list-filter-menu.ts",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "home-list-filter-menu.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+14 −9).",
+      "path": "apps/mobile/src/features/home/home-list-filter-menu.ts",
+      "language": "ts",
+      "lines": {
+        "added": 14,
+        "removed": 9
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/projects/AddProjectScreen.tsx",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "AddProjectScreen.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Options sorted pinned first; the default connectable environment keeps label order.",
+      "path": "apps/mobile/src/features/projects/AddProjectScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 26,
+        "removed": 4
+      },
+      "pseudocode": "+ environmentBaseOrder = Order(label, environmentId)\n environmentOptionOrder\n-   label\n+   pinnedRank, label, environmentId\n useSelectedEnvironment fallback\n-   options.find(canCreateProject)\n+   sort(options.filter(canCreateProject), baseOrder)[0]"
+    },
+    {
+      "id": "file:apps/mobile/src/features/pull-requests/usePullRequestEnvironmentFallback.test.tsx",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "test-file",
+      "label": "usePullRequestEnvFallback.test",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/mobile/src/features/pull-requests/usePullRequestEnvironmentFallback.test.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx",
+      "parent": "mod:mobile/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "EnvironmentDetailRouteScreen",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+11).",
+      "path": "apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 11,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx",
+      "parent": "mod:mobile/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "SettingsEnvironmentsRouteScreen",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Pinned local and cloud environments listed first under a Pinned heading.",
+      "path": "apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 60,
+        "removed": 13
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/showcase/showcaseEnvironmentRows.ts",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "showcaseEnvironmentRows.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/mobile/src/features/showcase/showcaseEnvironmentRows.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "NewTaskContextPickerScreens.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "New-task environment picker: Pinned / Other sections with a pin toggle per row.",
+      "path": "apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 67,
+        "removed": 18
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/features/threads/new-task-flow-provider.tsx",
+      "parent": "mod:mobile/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "new-task-flow-provider.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+9 −1).",
+      "path": "apps/mobile/src/features/threads/new-task-flow-provider.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 9,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/de.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "de.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/de.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/en.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "en.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/en.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/es.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "es.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/es.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/fr.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "fr.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/fr.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/ja.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "ja.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/ja.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/ko.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "ko.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/ko.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/pl.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "pl.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/pl.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/pt-BR.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "pt-BR.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/pt-BR.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/ru.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "ru.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/ru.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/sv.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "sv.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/sv.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/i18n/translations/zh.json",
+      "parent": "mod:mobile/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "zh.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+11 −1).",
+      "path": "apps/mobile/src/i18n/translations/zh.json",
+      "language": "json",
+      "lines": {
+        "added": 11,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/state/environments.ts",
+      "parent": "mod:mobile/state",
+      "level": 2,
+      "kind": "file",
+      "label": "environments.ts",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Modified (+2).",
+      "path": "apps/mobile/src/state/environments.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/state/remote-runtime-types.ts",
+      "parent": "mod:mobile/state",
+      "level": 2,
+      "kind": "file",
+      "label": "remote-runtime-types.ts",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/mobile/src/state/remote-runtime-types.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/state/use-remote-environment-registry.ts",
+      "parent": "mod:mobile/state",
+      "level": 2,
+      "kind": "file",
+      "label": "use-remote-environment-registry",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Modified (+3).",
+      "path": "apps/mobile/src/state/use-remote-environment-registry.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/mobile/src/state/workspaceModel.test.ts",
+      "parent": "mod:mobile/state",
+      "level": 2,
+      "kind": "test-file",
+      "label": "workspaceModel.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/mobile/src/state/workspaceModel.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/AddProjectToMachineDialog.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "AddProjectToMachineDialog.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Default target sorts by label and id, since useAddProjectTargets now puts pins first.",
+      "path": "apps/web/src/components/AddProjectToMachineDialog.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 5,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/BranchToolbar.logic.ts",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "BranchToolbar.logic.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/web/src/components/BranchToolbar.logic.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/BranchToolbar.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "BranchToolbar.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "RunContextSelector menu gets the same pin button, keyboard handler, frozen order and separator.",
+      "path": "apps/web/src/components/BranchToolbar.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 61,
+        "removed": 16
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/BranchToolbarEnvironmentSelector.browser.test.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "test-file",
+      "label": "EnvironmentSelector.browser.test",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "New browser test: pointer and thread.pin keyboard pinning without closing the menu or moving rows.",
+      "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.browser.test.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 159,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "BranchToolbarEnvironmentSelector",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Composer environment Select: frozen order while open, a pin button per row, thread.pin on the highlighted row and a separator after the pins.",
+      "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 64,
+        "removed": 18
+      },
+      "pseudocode": "+ [open, setOpen] = useState(false)\n+ ordered = useOrderWhileOpen(availableEnvironments, id, open)\n <Select\n+   open, onOpenChange>\n   <SelectPopup\n+     onKeyDown=handleHighlightedPinKeyDown(... toggle pin)>\n-   availableEnvironments.map(env => <SelectItem>)\n+   ordered.map((env, i) =>\n+     boundary(i) ? <SelectSeparator/>\n+     <SelectItem data-pin-item-id> label <ProjectPinButton/>)"
+    },
+    {
+      "id": "file:apps/web/src/components/CommandPalette.logic.ts",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "CommandPalette.logic.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/web/src/components/CommandPalette.logic.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/CommandPalette.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "CommandPalette.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Add-project environment list sorts pinned first with pin toggles; the default and WSL targets and the new-project default keep the base order.",
+      "path": "apps/web/src/components/CommandPalette.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 70,
+        "removed": 35
+      },
+      "pseudocode": " addProjectEnvironmentOptions.sort\n-   primary first, then label\n+   pinned first, then compareAddProjectEnvironmentBaseOrder\n defaultAddProjectEnvironmentId, WSL option\n-   options.find(connected [, wsl])\n+   options.filter(...).toSorted(baseOrder)[0]\n+ items: pin { pinned, toggle: setEnvironmentPinned }\n+ ordered = useOrderWhileOpen(options, id, true)\n openNewProjectFlow\n-   first option\n+   first option by base order"
+    },
+    {
+      "id": "file:apps/web/src/components/ProjectPinButton.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "ProjectPinButton.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Pin button stops pointerup too, so pinning inside a menu row does not select the row.",
+      "path": "apps/web/src/components/ProjectPinButton.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/chat/useDraftEnvironmentRouting.browser.test.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "test-file",
+      "label": "useDraftEnvRouting.browser.test",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/web/src/components/chat/useDraftEnvironmentRouting.browser.test.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/chat/useDraftEnvironmentRouting.ts",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "useDraftEnvironmentRouting.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Load-balancing candidates re-sort to primary-then-label, since useLogicalProjectEnvironments now puts pins first.",
+      "path": "apps/web/src/components/chat/useDraftEnvironmentRouting.ts",
+      "language": "ts",
+      "lines": {
+        "added": 4,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/settings/ConnectionsSettings.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "ConnectionsSettings.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Environments list gets Pinned / Other environments headings, a Pin menu item for the access environment and pinned-first load-balancing rows.",
+      "path": "apps/web/src/components/settings/ConnectionsSettings.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 58,
+        "removed": 16
+      },
+      "pseudocode": " listedEnvironments.map((env, i) =>\n+   i == 0 and any pinned → \"Pinned\" heading\n+   boundary(i) → \"Other environments\" heading\n+   <SavedBackendListRow onSetPinned=setEnvironmentPinned/>)\n access environment menu\n+   <MenuItem> Pin / Unpin\n loadBalancingEnvironments\n-   [primary, ...enabled saved]\n+   orderPinnedEnvironmentsFirst([primary, ...enabled saved])"
+    },
+    {
+      "id": "file:apps/web/src/components/settings/EnvironmentRoutesList.browser.test.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "test-file",
+      "label": "EnvRoutesList.browser.test.tsx",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/web/src/components/settings/EnvironmentRoutesList.browser.test.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/settings/EnvironmentRow.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "EnvironmentRow.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+1 −1).",
+      "path": "apps/web/src/components/settings/EnvironmentRow.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/settings/EnvironmentsMap.browser.test.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "test-file",
+      "label": "EnvironmentsMap.browser.test.tsx",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/web/src/components/settings/EnvironmentsMap.browser.test.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "test-file",
+      "label": "ProviderSettingsPanel.logic.test",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "New test: pinned options first while the default stays the primary.",
+      "path": "apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 26,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "ProviderSettingsPanel.logic.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Provider environment options sort pinned first; compareProviderEnvironmentBaseOrder keeps the default selection on primary, then label.",
+      "path": "apps/web/src/components/settings/ProviderSettingsPanel.logic.ts",
+      "language": "ts",
+      "lines": {
+        "added": 27,
+        "removed": 9
+      },
+      "pseudocode": "+ compareProviderEnvironmentBaseOrder(l, r, primaryId)\n+   primary first, then label, then id\n buildProviderEnvironmentOptions sort\n-   primary first, label, id\n+   pinned first, then base order\n resolveSelectedProviderEnvironmentId fallback\n-   environments[0]\n+   environments sorted by base order [0]"
+    },
+    {
+      "id": "file:apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "ProviderSettingsPanel.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "The searchable environment default uses the base order instead of the first pinned option.",
+      "path": "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 11,
+        "removed": 6
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/settings/SavedEnvironmentRows.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "SavedEnvironmentRows.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Saved environment row: pin icon button with Pin/Unpin tooltip and a Pin/Unpin menu item.",
+      "path": "apps/web/src/components/settings/SavedEnvironmentRows.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 43,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/settings/SettingsScopeContext.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "SettingsScopeContext.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "useResolvedSettingsScope resolves the implicit scope target in catalog order so pinning only changes picker order.",
+      "path": "apps/web/src/components/settings/SettingsScopeContext.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 19,
+        "removed": 2
+      },
+      "pseudocode": " useResolvedSettingsScope\n- availableEnvironments = useEnvironments() (now pinned first)\n+ catalogOrdered = catalog.entries.keys() → presentation\n+ availableEnvironments = catalogOrdered when complete\n+                         else pinned-first list"
+    },
+    {
+      "id": "file:apps/web/src/components/settings/SettingsScopeSentence.tsx",
+      "parent": "mod:web/settings",
+      "level": 2,
+      "kind": "file",
+      "label": "SettingsScopeSentence.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Scope menu and combobox: environment options carry pin state, a pin button, the keyboard shortcut and a separator; order frozen while open.",
+      "path": "apps/web/src/components/settings/SettingsScopeSentence.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 128,
+        "removed": 28
+      },
+      "pseudocode": " ScopeOption\n+   pin?: { name, pinned, onToggle }\n ScopeMenu (menu, or combobox above 6 options)\n+   ordered = useOrderWhileOpen(options, value, open)\n+   popup onKeyDown → handleHighlightedPinKeyDown\n+   boundary(i) and no search text → separator\n+   label row → <ProjectPinButton/>\n EnvironmentScopeMenu options\n+   pin: { pinned: env.pinned, onToggle: setEnvironmentPinned }"
+    },
+    {
+      "id": "file:apps/web/src/components/ui/select.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "select.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "New SelectSeparator primitive for the pinned break in Select popups.",
+      "path": "apps/web/src/components/ui/select.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 11,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/components/usage/UsagePage.tsx",
+      "parent": "mod:web/pickers",
+      "level": 2,
+      "kind": "file",
+      "label": "UsagePage.tsx",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Usage environment filter menu: pin button, keyboard shortcut, separator and frozen order.",
+      "path": "apps/web/src/components/usage/UsagePage.tsx",
+      "language": "tsx",
+      "lines": {
+        "added": 72,
+        "removed": 29
+      }
+    },
+    {
+      "id": "file:apps/web/src/connection/storage.test.ts",
+      "parent": "mod:web/connection",
+      "level": 2,
+      "kind": "test-file",
+      "label": "storage.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "apps/web/src/connection/storage.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/connection/storage.ts",
+      "parent": "mod:web/connection",
+      "level": 2,
+      "kind": "file",
+      "label": "storage.ts",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Web persistence layer: listPinned, setPinned and remove(id, options) over the IndexedDB or desktop catalog.",
+      "path": "apps/web/src/connection/storage.ts",
+      "language": "ts",
+      "lines": {
+        "added": 23,
+        "removed": 5
+      }
+    },
+    {
+      "id": "file:apps/web/src/hooks/useAddProjectTargets.ts",
+      "parent": "mod:web/hooks",
+      "level": 2,
+      "kind": "file",
+      "label": "useAddProjectTargets.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+5 −1).",
+      "path": "apps/web/src/hooks/useAddProjectTargets.ts",
+      "language": "ts",
+      "lines": {
+        "added": 5,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/hooks/useEnvironmentPin.ts",
+      "parent": "mod:web/hooks",
+      "level": 2,
+      "kind": "file",
+      "label": "useEnvironmentPin.ts",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "New: useSetEnvironmentPinned (command plus error toast), the thread.pin keyboard handler and the pinned-section boundary helper.",
+      "path": "apps/web/src/hooks/useEnvironmentPin.ts",
+      "language": "ts",
+      "lines": {
+        "added": 70,
+        "removed": 0
+      },
+      "pseudocode": "+ isPinnedSectionBoundary(items, i, isPinned)\n+   i > 0 and items[i] unpinned and items[0..i) all pinned\n+ handleHighlightedPinKeyDown(event, keys, items, getId, toggle)\n+   if isProjectPinShortcut(event): find [data-highlighted]\n+   [data-pin-item-id] row → preventDefault, toggle(item)\n+ useSetEnvironmentPinned() = (id, pinned) =>\n+   setPinned({ id, pinned }) → on failure toast error"
+    },
+    {
+      "id": "file:apps/web/src/hooks/useLogicalProjectEnvironments.ts",
+      "parent": "mod:web/hooks",
+      "level": 2,
+      "kind": "file",
+      "label": "useLogicalProjectEnvironments.ts",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Modified (+5 −1).",
+      "path": "apps/web/src/hooks/useLogicalProjectEnvironments.ts",
+      "language": "ts",
+      "lines": {
+        "added": 5,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/de.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "de.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/de.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/en.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "en.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/en.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/es.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "es.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/es.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/fr.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "fr.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/fr.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/ja.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "ja.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/ja.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/ko.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "ko.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/ko.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/pl.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "pl.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/pl.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/pt-BR.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "pt-BR.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/pt-BR.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/ru.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "ru.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/ru.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/sv.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "sv.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/sv.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/i18n/translations/zh.json",
+      "parent": "mod:web/i18n",
+      "level": 2,
+      "kind": "config",
+      "label": "zh.json",
+      "status": "modified",
+      "concepts": [
+        "i18n"
+      ],
+      "summary": "Adds the pin strings to this locale (+13 −1).",
+      "path": "apps/web/src/i18n/translations/zh.json",
+      "language": "json",
+      "lines": {
+        "added": 13,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:apps/web/src/state/environments.ts",
+      "parent": "mod:web/state",
+      "level": 2,
+      "kind": "file",
+      "label": "environments.ts",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Modified (+2).",
+      "path": "apps/web/src/state/environments.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/web/src/state/usage.ts",
+      "parent": "mod:web/state",
+      "level": 2,
+      "kind": "file",
+      "label": "usage.ts",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Modified (+3).",
+      "path": "apps/web/src/state/usage.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/connection/catalog.ts",
+      "parent": "mod:cr/connection",
+      "level": 2,
+      "kind": "file",
+      "label": "catalog.ts",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "ConnectionCatalogEntry gains an optional pinned flag.",
+      "path": "packages/client-runtime/src/connection/catalog.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/connection/onboarding.ssh.test.ts",
+      "parent": "mod:cr/connection",
+      "level": 2,
+      "kind": "test-file",
+      "label": "onboarding.ssh.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "packages/client-runtime/src/connection/onboarding.ssh.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/connection/onboarding.test.ts",
+      "parent": "mod:cr/connection",
+      "level": 2,
+      "kind": "test-file",
+      "label": "onboarding.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+2).",
+      "path": "packages/client-runtime/src/connection/onboarding.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/connection/registry.test.ts",
+      "parent": "mod:cr/connection",
+      "level": 2,
+      "kind": "test-file",
+      "label": "registry.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "New test: pin and unpin keep sessions, survive platform takeover and clear on remove.",
+      "path": "packages/client-runtime/src/connection/registry.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 89,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/connection/registry.ts",
+      "parent": "mod:cr/connection",
+      "level": 2,
+      "kind": "file",
+      "label": "registry.ts",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "EnvironmentRegistry: new setPinned, pins loaded at start and re-applied on register and platform takeover, cleared on remove.",
+      "path": "packages/client-runtime/src/connection/registry.ts",
+      "language": "ts",
+      "lines": {
+        "added": 82,
+        "removed": 21
+      },
+      "pseudocode": "+ setPinned(id, pinned) = withLeaseLock(id, uninterruptible:\n+   entry = getEntry(id); if entry.pinned == pinned: return\n+   registrations.setPinned(id, pinned)\n+   pinnedEnvironmentIds = add/remove id\n+   next = pinned ? { ...rest, pinned: true } : rest\n+   if lease: serviceScopes[id] = { ...lease, entry: next }\n+   entries[id] = next)\n installPlatformRegistration (persisted id shadowed)\n-   registrations.remove(id)\n+   registrations.remove(id, { preservePin: true })"
+    },
+    {
+      "id": "file:packages/client-runtime/src/platform/persistence.ts",
+      "parent": "mod:cr/platform",
+      "level": 2,
+      "kind": "file",
+      "label": "persistence.ts",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Persistence contracts: ConnectionTargetStore.listPinned, ConnectionRegistrationStore.setPinned, remove(id, { preservePin }) and two error operations.",
+      "path": "packages/client-runtime/src/platform/persistence.ts",
+      "language": "ts",
+      "lines": {
+        "added": 8,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/platform/storageDocument.test.ts",
+      "parent": "mod:cr/platform",
+      "level": 2,
+      "kind": "test-file",
+      "label": "storageDocument.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "New test: pinning saved and platform environments, idempotence and removal.",
+      "path": "packages/client-runtime/src/platform/storageDocument.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 40,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/platform/storageDocument.ts",
+      "parent": "mod:cr/platform",
+      "level": 2,
+      "kind": "file",
+      "label": "storageDocument.ts",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Catalog document gains pinnedEnvironmentIds (defaulting to []), setConnectionPinnedInCatalog, and a preservePin option on removal.",
+      "path": "packages/client-runtime/src/platform/storageDocument.ts",
+      "language": "ts",
+      "lines": {
+        "added": 28,
+        "removed": 0
+      },
+      "pseudocode": "+ setConnectionPinnedInCatalog(doc, id, pinned)\n+   if doc.pinnedEnvironmentIds has id == pinned: return doc\n+   without = pinnedEnvironmentIds - id\n+   return { ...doc, pinnedEnvironmentIds:\n+            pinned ? [...without, id] : without }\n removeConnectionFromCatalog(doc, id, options)\n+   pinnedEnvironmentIds: preservePin ? keep : drop id"
+    },
+    {
+      "id": "file:packages/client-runtime/src/state/connections.ts",
+      "parent": "mod:cr/state",
+      "level": 2,
+      "kind": "file",
+      "label": "connections.ts",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "environmentCatalog gains a serial setPinned runtime command that calls registry.setPinned.",
+      "path": "packages/client-runtime/src/state/connections.ts",
+      "language": "ts",
+      "lines": {
+        "added": 10,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/state/presentation.test.ts",
+      "parent": "mod:cr/state",
+      "level": 2,
+      "kind": "test-file",
+      "label": "presentation.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "New test: pinned first and re-emission when pin state changes.",
+      "path": "packages/client-runtime/src/state/presentation.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 57,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:packages/client-runtime/src/state/presentation.ts",
+      "parent": "mod:cr/state",
+      "level": 2,
+      "kind": "file",
+      "label": "presentation.ts",
+      "status": "modified",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "orderPinnedEnvironmentsFirst (new, exported); presentation and summary atoms iterate the catalog pinned first; summaries expose isPinned.",
+      "path": "packages/client-runtime/src/state/presentation.ts",
+      "language": "ts",
+      "lines": {
+        "added": 56,
+        "removed": 9
+      },
+      "pseudocode": "+ orderPinnedEnvironmentsFirst(items, isPinned)\n+   if no pinned item follows an unpinned one: return items\n+   return [...pinned, ...rest]          (stable in each group)\n mapsEqual(left, right)\n-   every key maps to the same value\n+   same entries in the same iteration order\n atoms over catalog.entries\n-   entries.keys()\n+   orderedCatalogEntries(entries)"
+    },
+    {
+      "id": "file:packages/client-runtime/src/state/threads-atoms.test.ts",
+      "parent": "mod:cr/state",
+      "level": 2,
+      "kind": "test-file",
+      "label": "threads-atoms.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Modified (+1).",
+      "path": "packages/client-runtime/src/state/threads-atoms.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:apps/desktop/src/ipc/methods/connectionCatalog.ts",
+      "parent": "mod:desktop/ipc",
+      "level": 2,
+      "kind": "file",
+      "label": "connectionCatalog.ts",
+      "status": "unchanged",
+      "concepts": [
+        "database"
+      ],
+      "summary": "IPC method setConnectionCatalog: stores the renderer's catalog JSON with DesktopConnectionCatalogStore.",
+      "path": "apps/desktop/src/ipc/methods/connectionCatalog.ts",
+      "language": "ts",
+      "evidence": [
+        {
+          "path": "apps/desktop/src/ipc/methods/connectionCatalog.ts",
+          "side": "head",
+          "line": 21,
+          "text": "export const setConnectionCatalog = DesktopIpc.makeIpcMethod({"
+        }
+      ]
+    },
+    {
+      "id": "file:apps/web/src/hooks/useOrderWhileOpen.ts",
+      "parent": "mod:web/hooks",
+      "level": 2,
+      "kind": "file",
+      "label": "useOrderWhileOpen.ts",
+      "status": "unchanged",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Existing hook that freezes a list's order while a menu is open; the new pickers use it so a pinned row does not jump.",
+      "path": "apps/web/src/hooks/useOrderWhileOpen.ts",
+      "language": "ts",
+      "evidence": [
+        {
+          "path": "apps/web/src/hooks/useOrderWhileOpen.ts",
+          "side": "head",
+          "line": 32,
+          "text": "export function useOrderWhileOpen"
+        }
+      ]
+    },
+    {
+      "id": "mod:nitro/prompt-links",
+      "parent": "svc:mobile-nitro",
+      "level": 1,
+      "kind": "module",
+      "label": "Prompt links",
+      "status": "unchanged",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "Unchanged prompt-link handlers that still pick a fallback environment from the now pinned-first environments list."
+    },
+    {
+      "id": "file:apps/mobile-nitro/src/features/prompt-links/newTaskPromptLink.ts",
+      "parent": "mod:nitro/prompt-links",
+      "level": 2,
+      "kind": "file",
+      "label": "newTaskPromptLink.ts",
+      "status": "unchanged",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "Unchanged: cloneRepository falls back to environmentsAtom[0], which is now the first pinned environment when no project exists.",
+      "path": "apps/mobile-nitro/src/features/prompt-links/newTaskPromptLink.ts",
+      "language": "ts",
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/prompt-links/newTaskPromptLink.ts",
+          "side": "head",
+          "line": 305,
+          "text": "appAtomRegistry.get(workspaceConnections.environmentsAtom)[0]?.environmentId ??"
+        }
+      ]
+    },
+    {
+      "id": "sym:packages/client-runtime/src/connection/registry.ts#setPinned",
+      "parent": "file:packages/client-runtime/src/connection/registry.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "setPinned",
+      "status": "added",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "New: writes the pin to the store, the in-memory pin set, the live lease's entry and the entries map, under the environment's lease lock.",
+      "code": "+  const setPinned = Effect.fn(\"EnvironmentRegistry.setPinned\")(function* (\n+    environmentId: EnvironmentId,\n+    pinned: boolean,\n+  ) {\n+    yield* withLeaseLock(\n+      environmentId,\n+      Effect.gen(function* () {\n+        const entry = yield* getEntry(environmentId);\n+        if ((entry.pinned === true) === pinned) {\n+          return;\n+        }\n+        yield* registrations.setPinned(environmentId, pinned);\n+        yield* Ref.update(pinnedEnvironmentIds, (current) => {\n+          const next = new Set(current);\n+          if (pinned) next.add(environmentId);\n+          else next.delete(environmentId);\n+          return next;\n+        });\n+        const { pinned: _previousPinned, ...rest } = entry;\n+        const next: ConnectionCatalogEntry = pinned ? { ...rest, pinned: true } : rest;"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/connection/registry.ts#installPlatformRegistration",
+      "parent": "file:packages/client-runtime/src/connection/registry.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "installPlatformRegistration",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Platform takeover re-applies the pinned flag and removes the shadowed saved registration with preservePin, so the pin survives.",
+      "code": "-          const entry: ConnectionCatalogEntry =\n+          const pinned = (yield* Ref.get(pinnedEnvironmentIds)).has(target.environmentId);\n+          const baseEntry: ConnectionCatalogEntry =\n             previous?.unsupportedReason !== undefined &&\n             pullRequestRoutingConnectionKey(previous) ===\n               pullRequestRoutingConnectionKey(registered)\n               ? { ...labelled, ...unsupportedState(previous) }\n               : labelled;\n+          const entry: ConnectionCatalogEntry = pinned ? { ...baseEntry, pinned: true } : baseEntry;\n           const persisted = (yield* Ref.get(persistedEnvironmentIds)).has(target.environmentId);"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/connection/registry.ts#register",
+      "parent": "file:packages/client-runtime/src/connection/registry.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "register",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Registering (or re-registering) an environment keeps its pinned flag from the in-memory pin set.",
+      "code": "-        let entry = registered;\n+        const pinned = (yield* Ref.get(pinnedEnvironmentIds)).has(environmentId);\n+        let entry: ConnectionCatalogEntry = pinned ? { ...registered, pinned: true } : registered;\n         if (previous !== undefined) {\n           const existing = connectionRoutes(previous);"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/connection/registry.ts#make",
+      "parent": "file:packages/client-runtime/src/connection/registry.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "make",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "At start the registry reads listPinned and seeds both the restored entries and the pinnedEnvironmentIds Ref.",
+      "code": "   const persistedTargets = yield* storage.list;\n   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);\n+  const initialPinnedEnvironmentIds = new Set(yield* storage.listPinned);\n   const loadRoute = Effect.fn(\"EnvironmentRegistry.loadRoute\")(function* (\n     target: ConnectionTarget,"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/connection/registry.ts#removeLocked",
+      "parent": "file:packages/client-runtime/src/connection/registry.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "removeLocked",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Removing an environment also drops it from the in-memory pin set.",
+      "code": "     });\n+    yield* Ref.update(pinnedEnvironmentIds, (current) => {\n+      if (!current.has(environmentId)) return current;\n+      const next = new Set(current);\n+      next.delete(environmentId);\n+      return next;\n+    });\n     yield* closeServiceScope(environmentId);"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/connection/catalog.ts#ConnectionCatalogEntry",
+      "parent": "file:packages/client-runtime/src/connection/catalog.ts",
+      "level": 3,
+      "kind": "type",
+      "label": "ConnectionCatalogEntry",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Catalog entries carry an optional pinned flag; absent means unpinned.",
+      "code": "   readonly profile: Option.Option<ConnectionProfile>;\n   readonly alternateRoutes?: ReadonlyArray<ConnectionRoute>;\n   readonly enabled: boolean;\n+  readonly pinned?: boolean;\n   readonly unsupportedReason?: string;\n   readonly serverUpdateRequired?: boolean;\n }"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/platform/storageDocument.ts#ConnectionCatalogDocument",
+      "parent": "file:packages/client-runtime/src/platform/storageDocument.ts",
+      "level": 3,
+      "kind": "type",
+      "label": "ConnectionCatalogDocument",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "The stored catalog gains pinnedEnvironmentIds, decoding to [] for catalogs written before this PR.",
+      "code": "   // Environments removed on this device. T3 Connect does not add these back by itself.\n   removedEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId)),\n+  pinnedEnvironmentIds: Schema.Array(EnvironmentId).pipe(\n+    Schema.withDecodingDefaultKey(Effect.succeed([])),\n+  ),\n });"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/platform/storageDocument.ts#setConnectionPinnedInCatalog",
+      "parent": "file:packages/client-runtime/src/platform/storageDocument.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "setConnectionPinnedInCatalog",
+      "status": "added",
+      "concepts": [
+        "database"
+      ],
+      "summary": "New pure update: returns the same document when nothing changes, otherwise appends or drops the id.",
+      "code": "+export function setConnectionPinnedInCatalog(\n+  document: ConnectionCatalogDocument,\n+  environmentId: EnvironmentId,\n+  pinned: boolean,\n+): ConnectionCatalogDocument {\n+  const alreadyPinned = document.pinnedEnvironmentIds.includes(environmentId);\n+  if (alreadyPinned === pinned) {\n+    return document;\n+  }\n+  const without = removeCatalogValue(\n+    document.pinnedEnvironmentIds,\n+    (value) => value,\n+    environmentId,\n+  );\n+  return {\n+    ...document,\n+    pinnedEnvironmentIds: pinned ? [...without, environmentId] : without,\n+  };\n+}"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/platform/storageDocument.ts#removeConnectionFromCatalog",
+      "parent": "file:packages/client-runtime/src/platform/storageDocument.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "removeConnectionFromCatalog",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Removal drops the pin unless options.preservePin is set.",
+      "code": " export function removeConnectionFromCatalog(\n   document: ConnectionCatalogDocument,\n   environmentId: EnvironmentId,\n+  options?: { readonly preservePin?: boolean },\n ): ConnectionCatalogDocument {\n   const next = setRoutesInCatalog(document, environmentId, []);"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionTargetStore",
+      "parent": "file:packages/client-runtime/src/platform/persistence.ts",
+      "level": 3,
+      "kind": "type",
+      "label": "ConnectionTargetStore",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Read contract gains listPinned.",
+      "code": "     readonly listDisabled: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;\n     /** Environments removed on this device and not registered again since. */\n     readonly listRemoved: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;\n+    readonly listPinned: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;\n   }"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionRegistrationStore",
+      "parent": "file:packages/client-runtime/src/platform/persistence.ts",
+      "level": 3,
+      "kind": "type",
+      "label": "ConnectionRegistrationStore",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Write contract gains setPinned and remove(id, { preservePin }).",
+      "code": "     readonly remove: (\n       environmentId: EnvironmentId,\n+      options?: { readonly preservePin?: boolean },\n     ) => Effect.Effect<void, ConnectionPersistenceError>;\n     readonly setEnabled: (\n       environmentId: EnvironmentId,\n       enabled: boolean,\n     ) => Effect.Effect<void, ConnectionPersistenceError>;\n     readonly forgetRemoved: Effect.Effect<void, ConnectionPersistenceError>;\n+    readonly setPinned: (\n+      environmentId: EnvironmentId,\n+      pinned: boolean,\n+    ) => Effect.Effect<void, ConnectionPersistenceError>;\n   }\n >()(\"@t3tools/client-runtime/platform/persistence/ConnectionRegistrationStore\") {}"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "parent": "file:packages/client-runtime/src/state/presentation.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "orderPinnedEnvironmentsFirst",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "New exported helper: stable split into pinned then unpinned, returning the input array when it is already in that order.",
+      "code": "+/** Places pinned environments ahead of unpinned ones while keeping each group's relative order. */\n+export function orderPinnedEnvironmentsFirst<T>(\n+  items: ReadonlyArray<T>,\n+  isPinned: (item: T) => boolean,\n+): ReadonlyArray<T> {\n+  let sawUnpinned = false;\n+  let needsReorder = false;\n+  for (const item of items) {\n+    if (isPinned(item)) {\n+      if (sawUnpinned) {\n+        needsReorder = true;\n+        break;\n+      }\n+    } else {\n+      sawUnpinned = true;\n+    }\n+  }\n+  if (!needsReorder) {\n+    return items;\n+  }"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/state/presentation.ts#orderedCatalogEntries",
+      "parent": "file:packages/client-runtime/src/state/presentation.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "orderedCatalogEntries",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "Catalog entries pinned first; every presentation and summary atom now iterates through it.",
+      "code": "+function orderedCatalogEntries(\n+  entries: ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>,\n+): ReadonlyArray<readonly [EnvironmentId, ConnectionCatalogEntry]> {\n+  return orderPinnedEnvironmentsFirst([...entries.entries()], ([, entry]) => entry.pinned === true);\n+}\n+"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/state/presentation.ts#mapsEqual",
+      "parent": "file:packages/client-runtime/src/state/presentation.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "mapsEqual",
+      "status": "modified",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "Equality now compares iteration order too, so presentationsAtom re-emits when only the pin order changes.",
+      "code": "     return false;\n   }\n-  for (const [key, value] of left) {\n-    if (right.get(key) !== value) {\n+  const leftIter = left.entries();\n+  const rightIter = right.entries();\n+  for (let index = 0; index < left.size; index += 1) {\n+    const leftEntry = leftIter.next().value!;\n+    const rightEntry = rightIter.next().value!;\n+    if (leftEntry[0] !== rightEntry[0] || leftEntry[1] !== rightEntry[1]) {\n       return false;\n     }\n   }\n   return true;"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/state/presentation.ts#createEnvironmentSummaryAtoms",
+      "parent": "file:packages/client-runtime/src/state/presentation.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "createEnvironmentSummaryAtoms",
+      "status": "modified",
+      "concepts": [
+        "ordering"
+      ],
+      "summary": "environmentIdsAtom, identitiesAtom and environmentsAtom list pinned first; summaries expose isPinned and compare it.",
+      "code": "   const environmentIdsAtom = Atom.make((get) => {\n-    const next = [...get(input.catalogValueAtom).entries.keys()];\n+    const next = orderedCatalogEntries(get(input.catalogValueAtom).entries).map(\n+      ([environmentId]) => environmentId,\n+    );\n     const previous = Option.getOrNull(get.self<ReadonlyArray<EnvironmentId>>());\n     return previous !== null &&\n       previous.length === next.length &&\n@@ -269,10 +313,12 @@ export function createEnvironmentSummaryAtoms(input: {"
+    },
+    {
+      "id": "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+      "parent": "file:packages/client-runtime/src/state/connections.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "setPinned",
+      "status": "added",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "New serial runtime command environment-catalog:set-pinned that calls EnvironmentRegistry.setPinned.",
+      "code": "+  const setPinned = createRuntimeCommand(runtime, {\n+    label: \"environment-catalog:set-pinned\",\n+    scheduler: commandScheduler,\n+    concurrency: serial,\n+    execute: (input: { readonly environmentId: EnvironmentIdType; readonly pinned: boolean }) =>\n+      EnvironmentRegistry.EnvironmentRegistry.pipe(\n+        Effect.flatMap((registry) => registry.setPinned(input.environmentId, input.pinned)),\n+      ),\n+  });"
+    },
+    {
+      "id": "sym:apps/web/src/connection/storage.ts#layer",
+      "parent": "file:apps/web/src/connection/storage.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "layer",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Web persistence layer adds listPinned and setPinned over the catalog store.",
+      "code": "+      setPinned: Effect.fn(\"Persistence.ConnectionRegistrationStore.setPinned\")(\n+        function (environmentId, pinned) {\n+          return catalog\n+            .update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))\n+            .pipe(Effect.mapError((cause) => persistenceError(\"set-connection-pinned\", cause)));\n+        },\n+      ),"
+    },
+    {
+      "id": "sym:apps/mobile/src/connection/storage.ts#layer",
+      "parent": "file:apps/mobile/src/connection/storage.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "layer",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Mobile persistence layer adds listPinned and setPinned over the secure-storage catalog.",
+      "code": "+      setPinned: Effect.fn(\"Persistence.ConnectionRegistrationStore.setPinned\")(\n+        (environmentId, pinned) =>\n+          catalog\n+            .update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))\n+            .pipe(\n+              Effect.mapError((error) => targetPersistenceError(\"set-connection-pinned\", error)),\n+            ),\n+      ),"
+    },
+    {
+      "id": "sym:apps/mobile-nitro/src/connection/storage.ts#layer",
+      "parent": "file:apps/mobile-nitro/src/connection/storage.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "layer",
+      "status": "modified",
+      "concepts": [
+        "database"
+      ],
+      "summary": "Nitro persistence layer adds listPinned and setPinned over the secure-item catalog.",
+      "code": "+      setPinned: Effect.fn(\"Persistence.ConnectionRegistrationStore.setPinned\")(\n+        (environmentId, pinned) =>\n+          catalog\n+            .update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))\n+            .pipe(Effect.mapError(targetError(\"set-connection-pinned\"))),\n+      ),"
+    },
+    {
+      "id": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "parent": "file:apps/web/src/hooks/useEnvironmentPin.ts",
+      "level": 3,
+      "kind": "hook",
+      "label": "useSetEnvironmentPinned",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Returns (id, pinned) => runs environmentCatalog.setPinned and toasts a pin or unpin failure.",
+      "code": "+export function useSetEnvironmentPinned() {\n+  const setPinned = useAtomCommand(environmentCatalog.setPinned, { reportFailure: false });\n+  return (environmentId: EnvironmentId, pinned: boolean) => {\n+    void setPinned({ environmentId, pinned }).then((result) => {\n+      if (result._tag === \"Failure\" && !isAtomCommandInterrupted(result)) {\n+        const error = squashAtomCommandFailure(result);\n+        toastManager.add(\n+          stackedThreadToast({\n+            type: \"error\",\n+            title: pinned\n+              ? m(msg(\"Could not pin environment\"))\n+              : m(msg(\"Could not unpin environment\")),\n+            description:\n+              error instanceof Error\n+                ? (errorDisplayMessage(error, m) ?? error.message)\n+                : pinned\n+                  ? m(msg(\"Failed to pin the environment.\"))\n+                  : m(msg(\"Failed to unpin the environment.\")),\n+          }),\n+        );"
+    },
+    {
+      "id": "sym:apps/web/src/hooks/useEnvironmentPin.ts#handleHighlightedPinKeyDown",
+      "parent": "file:apps/web/src/hooks/useEnvironmentPin.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "handleHighlightedPinKeyDown",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "thread.pin shortcut on a popup: toggles the highlighted row's pin (data-pin-item-id) instead of the active thread's.",
+      "code": "+export function handleHighlightedPinKeyDown<T>(\n+  event: KeyboardEvent<HTMLElement>,\n+  keybindings: ResolvedKeybindingsConfig,\n+  items: ReadonlyArray<T>,\n+  getId: (item: T) => string,\n+  onToggle: (item: T) => void,\n+): void {\n+  if (!isProjectPinShortcut(event, keybindings)) return;\n+  const highlighted = event.currentTarget.querySelector<HTMLElement>(\n+    \"[data-highlighted][data-pin-item-id]\",\n+  );\n+  const itemId = highlighted?.dataset.pinItemId;\n+  const item = itemId ? items.find((candidate) => getId(candidate) === itemId) : undefined;\n+  if (!item) return;\n+  event.preventDefault();\n+  event.stopPropagation();\n+  onToggle(item);\n+}"
+    },
+    {
+      "id": "sym:apps/web/src/hooks/useEnvironmentPin.ts#isPinnedSectionBoundary",
+      "parent": "file:apps/web/src/hooks/useEnvironmentPin.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "isPinnedSectionBoundary",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "True for the first unpinned item after a run of pinned items: where pickers draw the separator or heading.",
+      "code": "+export function isPinnedSectionBoundary<T>(\n+  items: ReadonlyArray<T>,\n+  index: number,\n+  isPinned: (item: T) => boolean,\n+): boolean {\n+  if (index <= 0 || isPinned(items[index]!)) return false;\n+  for (let i = 0; i < index; i += 1) {\n+    if (!isPinned(items[i]!)) return false;\n+  }\n+  return true;\n+}\n+"
+    },
+    {
+      "id": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "parent": "file:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "BranchToolbarEnvironmentSelector",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Composer environment Select: controlled open state, frozen order, pin button per row, separator after pins.",
+      "code": "-          ))}\n+          {orderedEnvironments.map((env, index) => {\n+            const showPinnedBreak = isPinnedSectionBoundary(\n+              orderedEnvironments,\n+              index,\n+              (candidate) => candidate.pinned === true,\n+            );\n+            return (\n+              <Fragment key={env.environmentId}>\n+                {showPinnedBreak ? <SelectSeparator /> : null}\n+                <SelectItem\n+                  value={environmentValue(env.environmentId)}\n+                  data-pin-item-id={env.environmentId}\n+                  disabled={\n+                    onEnvironmentChange === undefined && env.environmentId !== environmentId\n+                  }\n+                >\n+                  <span className=\"flex w-full min-w-0 items-center gap-1.5\">\n+                    <EnvironmentMachineIcon kind={env.machine} className=\"size-3 shrink-0\" />\n+                    <span className=\"min-w-0 flex-1 truncate\">{env.label}</span>"
+    },
+    {
+      "id": "sym:apps/web/src/components/BranchToolbar.tsx#RunContextSelector",
+      "parent": "file:apps/web/src/components/BranchToolbar.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "RunContextSelector",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Run-context menu: the same pin button, keyboard handler and separator as the composer selector.",
+      "code": "   const gt = useGT();\n   const m = useMessages();\n+  const [menuOpen, setMenuOpen] = useState(false);\n+  const setEnvironmentPinned = useSetEnvironmentPinned();\n+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);\n+  const pinShortcutLabel = shortcutLabelForCommand(keybindings, \"thread.pin\");\n   const composerFloatingLayerProps = useComposerMenuProps();\n+  const orderedEnvironments = useOrderWhileOpen(\n+    availableEnvironments ?? [],\n+    (env) => env.environmentId,\n+    menuOpen,\n+  );\n   const activeEnvironment ="
+    },
+    {
+      "id": "sym:apps/web/src/components/CommandPalette.tsx#OpenCommandPaletteDialog",
+      "parent": "file:apps/web/src/components/CommandPalette.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "OpenCommandPaletteDialog",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Add-project environments: pinned first with a pin toggle; the implicit default and WSL targets use the base order.",
+      "code": "+  const compareAddProjectEnvironmentBaseOrder = (\n+    left: AddProjectEnvironmentOption,\n+    right: AddProjectEnvironmentOption,\n+  ) => {\n+    if (left.isPrimary !== right.isPrimary) {\n+      return left.isPrimary ? -1 : 1;\n+    }\n+    return (\n+      left.label.localeCompare(right.label) ||\n+      String(left.environmentId).localeCompare(String(right.environmentId))\n+    );\n+  };\n   const addProjectEnvironmentOptions = (() => {"
+    },
+    {
+      "id": "sym:apps/web/src/components/AddProjectToMachineDialog.tsx#AddProjectToMachineDialog",
+      "parent": "file:apps/web/src/components/AddProjectToMachineDialog.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "AddProjectToMachineDialog",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Default target re-sorted by label and id so a pin does not change it.",
+      "code": "-  const target = targets.find((t) => t.environmentId === targetId) ?? targets[0] ?? null;\n+  const defaultTarget =\n+    targets.toSorted(\n+      (a, b) => a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId),\n+    )[0] ?? null;\n+  const target = targets.find((t) => t.environmentId === targetId) ?? defaultTarget;\n   const source = environments.find((env) => env.environmentId === request.projectRef.environmentId);"
+    },
+    {
+      "id": "sym:apps/web/src/components/usage/UsagePage.tsx#UsageEnvironmentFilter",
+      "parent": "file:apps/web/src/components/usage/UsagePage.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "UsageEnvironmentFilter",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Usage environment filter menu: pin button, shortcut, separator and frozen order.",
+      "code": "+  const [menuOpen, setMenuOpen] = useState(false);\n+  const setEnvironmentPinned = useSetEnvironmentPinned();\n+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);\n+  const pinShortcutLabel = shortcutLabelForCommand(keybindings, \"thread.pin\");\n+  const orderedEnvironments = useOrderWhileOpen(\n+    environments,\n+    (environment) => environment.environmentId,\n+    menuOpen,\n+  );\n   const allSelected = selectedEnvironmentIds === null;"
+    },
+    {
+      "id": "sym:apps/web/src/components/settings/ConnectionsSettings.tsx#ConnectionsSettingsContent",
+      "parent": "file:apps/web/src/components/settings/ConnectionsSettings.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "ConnectionsSettingsContent",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Environments list with Pinned / Other environments headings; load-balancing rows pinned first.",
+      "code": "+            {listedEnvironments.map((environment, index) => {\n+              const showPinnedHeading = hasPinnedListedEnvironments && index === 0;\n+              const showOtherHeading =\n+                hasPinnedListedEnvironments &&\n+                isPinnedSectionBoundary(listedEnvironments, index, (candidate) => candidate.pinned);\n+              return (\n+                <Fragment key={environment.environmentId}>\n+                  {showPinnedHeading ? (\n+                    <div className=\"bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4\">\n+                      <T context=\"section heading for pinned environments\">Pinned</T>\n+                    </div>\n+                  ) : null}\n+                  {showOtherHeading ? (\n+                    <div className=\"bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4\">\n+                      <T context=\"section heading for unpinned environments\">Other environments</T>\n+                    </div>\n+                  ) : null}\n+                  <SavedBackendListRow"
+    },
+    {
+      "id": "sym:apps/web/src/components/settings/SavedEnvironmentRows.tsx#SavedBackendListRow",
+      "parent": "file:apps/web/src/components/settings/SavedEnvironmentRows.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "SavedBackendListRow",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Pin icon button (filled when pinned, PinOff on hover) and a Pin/Unpin menu item.",
+      "code": "+      <span className=\"group/pin inline-flex\">\n+        <SharedTooltipTrigger\n+          render={\n+            <Button\n+              type=\"button\"\n+              variant=\"ghost-muted\"\n+              size=\"icon-xs\"\n+              disabled={isRemoving}\n+              aria-pressed={environment.pinned}\n+              aria-label={\n+                environment.pinned\n+                  ? gt`Unpin ${{ label: environment.label }}`\n+                  : gt`Pin ${{ label: environment.label }}`\n+              }\n+              onClick={() => onSetPinned(environmentId, !environment.pinned)}\n+            />\n+          }\n+          label={\n+            environment.pinned\n+              ? gt({ context: \"verb, unpin an environment\" })`Unpin`"
+    },
+    {
+      "id": "sym:apps/web/src/components/settings/SettingsScopeSentence.tsx#ScopeMenu",
+      "parent": "file:apps/web/src/components/settings/SettingsScopeSentence.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "ScopeMenu",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Scope picker: frozen order, pin button and shortcut, separator when not searching.",
+      "code": "-  const Trigger = options.length > 6 ? ComboboxTrigger : MenuTrigger;\n+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);\n+  const pinShortcutLabel = shortcutLabelForCommand(keybindings, \"thread.pin\");\n+  const orderedOptions = useOrderWhileOpen(options, (option) => option.value, open);\n+  const Trigger = orderedOptions.length > 6 ? ComboboxTrigger : MenuTrigger;\n   const trigger = (\n     <Trigger\n       aria-label={`${ariaLabel}: ${label}`}"
+    },
+    {
+      "id": "sym:apps/web/src/components/settings/SettingsScopeSentence.tsx#EnvironmentScopeMenu",
+      "parent": "file:apps/web/src/components/settings/SettingsScopeSentence.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "EnvironmentScopeMenu",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Environment scope options carry pin state and a toggle.",
+      "code": "           offline: environment.connection.phase !== \"connected\",\n+          pin: {\n+            name: primary,\n+            pinned: environment.pinned,\n+            onToggle: () => setEnvironmentPinned(environment.environmentId, !environment.pinned),\n+          },\n         };"
+    },
+    {
+      "id": "sym:apps/web/src/components/settings/SettingsScopeContext.tsx#useResolvedSettingsScope",
+      "parent": "file:apps/web/src/components/settings/SettingsScopeContext.tsx",
+      "level": 3,
+      "kind": "hook",
+      "label": "useResolvedSettingsScope",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Implicit scope target stays in catalog order; falls back to the pinned-first list if any catalog id lacks a presentation.",
+      "code": "+  const catalogEntries = useAtomValue(environmentCatalog.catalogValueAtom).entries;\n+  const { environments: orderedEnvironments } = useEnvironments();\n+  const environmentById = new Map(\n+    orderedEnvironments.map((environment) => [environment.environmentId, environment]),\n+  );\n+  // Keep implicit target resolution in catalog order so pinning only changes picker order.\n+  const catalogOrderedEnvironments = [...catalogEntries.keys()]\n+    .map((id) => environmentById.get(id))\n+    .filter((environment): environment is EnvironmentPresentation => environment !== undefined);\n+  const availableEnvironments =\n+    catalogOrderedEnvironments.length === orderedEnvironments.length\n+      ? catalogOrderedEnvironments\n+      : orderedEnvironments;\n   const primaryEnvironmentId = usePrimaryEnvironmentId();"
+    },
+    {
+      "id": "sym:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts#compareProviderEnvironmentBaseOrder",
+      "parent": "file:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "compareProviderEnvBaseOrder",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "New base order (primary, label, id) used for default selection while the list itself is pinned first.",
+      "code": "+export function compareProviderEnvironmentBaseOrder(\n+  left: ProviderEnvironmentOptionLike,\n+  right: ProviderEnvironmentOptionLike,\n+  primaryEnvironmentId: EnvironmentId | null,\n+): number {\n+  const leftIsPrimary = left.environmentId === primaryEnvironmentId;\n+  const rightIsPrimary = right.environmentId === primaryEnvironmentId;\n+  if (leftIsPrimary !== rightIsPrimary) {\n+    return leftIsPrimary ? -1 : 1;\n+  }\n+  return (\n+    left.label.localeCompare(right.label) ||\n+    String(left.environmentId).localeCompare(String(right.environmentId))\n+  );\n+}\n+"
+    },
+    {
+      "id": "sym:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts#buildProviderEnvironmentOptions",
+      "parent": "file:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "buildProviderEnvironmentOptions",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Provider environment options sort pinned first, then by the base order.",
+      "code": "-      const rightIsPrimary = right.environmentId === primaryEnvironmentId;\n-      if (leftIsPrimary !== rightIsPrimary) {\n-        return leftIsPrimary ? -1 : 1;\n+      const leftPinned = left.pinned === true;\n+      const rightPinned = right.pinned === true;\n+      if (leftPinned !== rightPinned) {\n+        return leftPinned ? -1 : 1;\n       }\n-      return (\n-        left.label.localeCompare(right.label) ||\n-        String(left.environmentId).localeCompare(String(right.environmentId))\n-      );"
+    },
+    {
+      "id": "sym:apps/web/src/state/environments.ts#projectEnvironmentPresentation",
+      "parent": "file:apps/web/src/state/environments.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "projectEnvironmentPresentation",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Web EnvironmentPresentation gains pinned from the catalog entry.",
+      "code": "@@ -37,6 +38,7 @@ function projectEnvironmentPresentation(\n     label: presentation.entry.target.label,\n     displayUrl: connectionCatalogDisplayUrl(presentation.entry),\n     relayManaged: hasRelayRoute(presentation.entry),\n+    pinned: presentation.entry.pinned === true,\n   };\n }"
+    },
+    {
+      "id": "sym:apps/web/src/hooks/useLogicalProjectEnvironments.ts#useLogicalProjectEnvironments",
+      "parent": "file:apps/web/src/hooks/useLogicalProjectEnvironments.ts",
+      "level": 3,
+      "kind": "hook",
+      "label": "useLogicalProjectEnvironments",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Project environments sort pinned first, then primary, then label and id.",
+      "code": "   }\n   envs.sort((a, b) => {\n+    const aPinned = a.pinned === true;\n+    const bPinned = b.pinned === true;\n+    if (aPinned !== bPinned) return aPinned ? -1 : 1;\n     if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;\n-    return a.label.localeCompare(b.label);\n+    return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);\n   });"
+    },
+    {
+      "id": "sym:apps/web/src/components/chat/useDraftEnvironmentRouting.ts#useDraftEnvironmentRouting",
+      "parent": "file:apps/web/src/components/chat/useDraftEnvironmentRouting.ts",
+      "level": 3,
+      "kind": "hook",
+      "label": "useDraftEnvironmentRouting",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Load-balancing candidates re-sorted to primary, label, id so pins do not change them.",
+      "code": "           );\n         })\n+        .toSorted((a, b) => {\n+          if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;\n+          return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);\n+        })\n         .map((candidate) => candidate.environmentId)\n     : [];"
+    },
+    {
+      "id": "sym:apps/mobile/src/features/connection/useConnectionController.ts#useConnectionController",
+      "parent": "file:apps/mobile/src/features/connection/useConnectionController.ts",
+      "level": 3,
+      "kind": "hook",
+      "label": "useConnectionController",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Adds setEnvironmentPinned through environmentCatalog.setPinned.",
+      "code": "+  const setEnvironmentPinnedMutation = useAtomCommand(\n+    environmentCatalog.setPinned,\n+    \"environment pin\",\n+  );\n   const refreshRelayEnvironments = useAtomCommand("
+    },
+    {
+      "id": "sym:apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx#ConnectionsRouteScreen",
+      "parent": "file:apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "ConnectionsRouteScreen",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Pinned and Other lists with URL drafts lifted to the screen.",
+      "code": "+  const pinnedEnvironments = connectedEnvironments.filter((environment) => environment.isPinned);\n+  const unpinnedEnvironments = connectedEnvironments.filter((environment) => !environment.isPinned);\n   const navigation = useNavigation();\n   const insets = useSafeAreaInsets();\n   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);\n+  const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});\n   const handleToggle = (environmentId: EnvironmentId) => {\n     setExpandedId((prev) => (prev === environmentId ? null : environmentId));\n   };\n+  const handleDraftUrlChange = (environmentId: EnvironmentId, nextUrl: string | undefined) => {\n+    setDraftUrls((prev) => {\n+      if (nextUrl === undefined) {\n+        if (!(environmentId in prev)) return prev;\n+        const next = { ...prev };\n+        delete next[environmentId];\n+        return next;"
+    },
+    {
+      "id": "sym:apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx#SettingsEnvironmentsRouteScreen",
+      "parent": "file:apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "SettingsEnvironmentsRouteScreen",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Pinned local and cloud environments first, then unpinned local and cloud.",
+      "code": "+  const pinnedEnvironments = [\n+    ...localEnvironments.filter((environment) => environment.isPinned),\n+    ...connectedCloudEnvironments.filter((environment) => environment.isPinned),\n+  ];\n+  const unpinnedLocalEnvironments = localEnvironments.filter(\n+    (environment) => !environment.isPinned,\n+  );\n+  const unpinnedCloudEnvironments = connectedCloudEnvironments.filter(\n+    (environment) => !environment.isPinned,\n+  );"
+    },
+    {
+      "id": "sym:apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx#NewTaskEnvironmentPickerRouteScreen",
+      "parent": "file:apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "NewTaskEnvironmentPicker",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "New-task environment picker with Pinned / Other sections and a pin toggle per row.",
+      "code": "+  const { onSetEnvironmentPinned } = useRemoteConnections();\n   const navigation = useNavigation();\n   const insets = useSafeAreaInsets();\n+  const pinnedEnvironments = flow.environments.filter((environment) => environment.isPinned);\n+  const otherEnvironments = flow.environments.filter((environment) => !environment.isPinned);\n+  const renderRows = (environments: typeof flow.environments) => (\n+    <PickerSurface>\n+      {environments.map((environment, index) => (\n+        <EnvironmentPickerRow\n+          key={String(environment.environmentId)}\n+          environmentId={environment.environmentId}\n+          pinned={environment.isPinned}\n+          isLast={index === environments.length - 1}"
+    },
+    {
+      "id": "sym:apps/mobile/src/features/threads/new-task-flow-provider.tsx#NewTaskFlowProvider",
+      "parent": "file:apps/mobile/src/features/threads/new-task-flow-provider.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "NewTaskFlowProvider",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Environments offered for the selected repository are ordered pinned first.",
+      "code": "+        isPinned: pinnedById.get(project.environmentId) === true,\n       });\n     }\n-    return result;\n+    return orderPinnedEnvironmentsFirst(result, (environment) => environment.isPinned);"
+    },
+    {
+      "id": "sym:apps/mobile/src/features/projects/AddProjectScreen.tsx#useSelectedEnvironment",
+      "parent": "file:apps/mobile/src/features/projects/AddProjectScreen.tsx",
+      "level": 3,
+      "kind": "hook",
+      "label": "useSelectedEnvironment",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Default connectable environment chosen by label and id, not by the pinned-first option order.",
+      "code": "-    environmentOptions.find((environment) =>\n-      canCreateProjectInEnvironment(environment.connectionState),\n-    ) ??\n+    Arr.sort(\n+      environmentOptions.filter((environment) =>\n+        canCreateProjectInEnvironment(environment.connectionState),\n+      ),\n+      environmentBaseOrder,\n+    )[0] ??\n     null;"
+    },
+    {
+      "id": "sym:apps/mobile/src/state/use-remote-environment-registry.ts#useRemoteConnections",
+      "parent": "file:apps/mobile/src/state/use-remote-environment-registry.ts",
+      "level": 3,
+      "kind": "hook",
+      "label": "useRemoteConnections",
+      "status": "modified",
+      "concepts": [
+        "frontend"
+      ],
+      "summary": "Exposes onSetEnvironmentPinned to screens.",
+      "code": "+  const onSetEnvironmentPinned = (environmentId: EnvironmentId, pinned: boolean) =>\n+    controller.setEnvironmentPinned(environmentId, pinned);\n   const onUpdateEnvironment = ("
+    },
+    {
+      "id": "sym:apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx#setEnvironmentPinned",
+      "parent": "file:apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx",
+      "level": 3,
+      "kind": "function",
+      "label": "setEnvironmentPinned",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "New: runs environmentCatalog.setPinned on the app atom registry.",
+      "code": "+export function setEnvironmentPinned(environmentId: EnvironmentId, pinned: boolean): void {\n+  void runAtomCommand(appAtomRegistry, environmentCatalog.setPinned, { environmentId, pinned });\n+}\n+"
+    },
+    {
+      "id": "sym:apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx#EnvironmentsScreen",
+      "parent": "file:apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "EnvironmentsScreen",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "PINNED card above OTHER ENVIRONMENTS and the cloud rows; empty state only when nothing is listed.",
+      "code": "-  const local = presentations.filter((presentation) => !hasRelayRoute(presentation.entry));\n-  const cloud = presentations.filter((presentation) => hasRelayRoute(presentation.entry));\n+  const pinned = presentations.filter((presentation) => presentation.entry.pinned === true);\n+  const local = presentations.filter(\n+    (presentation) => presentation.entry.pinned !== true && !hasRelayRoute(presentation.entry),\n+  );\n+  const cloud = presentations.filter(\n+    (presentation) => presentation.entry.pinned !== true && hasRelayRoute(presentation.entry),\n+  );\n   const open = (environmentId: EnvironmentId) => navigation.push(\"Environment\", { environmentId });\n "
+    },
+    {
+      "id": "sym:apps/mobile-nitro/src/features/newChat/newChatContext.ts#useNewChatContext",
+      "parent": "file:apps/mobile-nitro/src/features/newChat/newChatContext.ts",
+      "level": 3,
+      "kind": "hook",
+      "label": "useNewChatContext",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Default new-chat target chosen in catalog order.",
+      "code": "+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);\n   const targets = useAtomValue(newChatTargetsAtom);\n   const allProjects = useAtomValue(environmentProjects.projectsAtom);\n+  const targetById = new Map(targets.map((entry) => [entry.environmentId, entry]));\n+  const defaultTargets = [...catalog.entries.keys()].flatMap((id) => {\n+    const entry = targetById.get(id);\n+    return entry !== undefined ? [entry] : [];\n+  });\n   const target =\n-    targets.find((entry) => entry.environmentId === draft.environmentId) ??\n-    targets.find((entry) => entry.connected) ??\n-    targets[0] ??\n+    (draft.environmentId !== null ? targetById.get(draft.environmentId) : undefined) ??\n+    defaultTargets.find((entry) => entry.connected) ??"
+    },
+    {
+      "id": "sym:apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx#EnvironmentPicker",
+      "parent": "file:apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx",
+      "level": 3,
+      "kind": "component",
+      "label": "EnvironmentPicker",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Pinned / Other sections in the new-chat environment picker.",
+      "code": "+  const pinnedTargets = targets.filter((target) => target.pinned);\n+  const otherTargets = targets.filter((target) => !target.pinned);\n+  const renderRows = (items: typeof targets) =>\n+    items.map((target) => (\n+      <EnvironmentRow\n+        key={target.environmentId}\n+        environmentId={target.environmentId}\n+        title={target.label}\n+        pinned={target.pinned}\n+        selected={target.environmentId === environmentId}\n+        onPress={() => select(target.environmentId)}\n+      />\n+    ));\n   return ("
+    },
+    {
+      "id": "sym:apps/mobile-nitro/src/features/projects/addProject.ts#addProjectEnvironmentsAtom",
+      "parent": "file:apps/mobile-nitro/src/features/projects/addProject.ts",
+      "level": 3,
+      "kind": "constant",
+      "label": "addProjectEnvironmentsAtom",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Enabled environments sorted by label, then pinned first.",
+      "code": "+    (environment) => environment.isEnabled,\n+  );\n+  const pinnedIds = new Set(\n+    enabled\n+      .filter((environment) => environment.isPinned)\n+      .map((environment) => environment.environmentId),\n+  );\n+  return orderPinnedEnvironmentsFirst(\n+    enabled\n+      .map((environment): AddProjectEnvironment => {\n+        const config = get(serverEnvironment.configValueAtom(environment.environmentId));\n+        return {"
+    },
+    {
+      "id": "sym:apps/mobile-nitro/src/navigation/rootNavigation.ts#resolveScheduledTaskEnvironmentId",
+      "parent": "file:apps/mobile-nitro/src/navigation/rootNavigation.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "resolveScheduledTaskEnvId",
+      "status": "modified",
+      "concepts": [
+        "ui"
+      ],
+      "summary": "Fallback environment walks catalog order, so the first pinned environment does not win.",
+      "code": "+  const ordered = [\n+    ...appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.keys(),\n+  ].flatMap((environmentId) => {\n+    const presentation = presentations.get(environmentId);\n+    return presentation !== undefined ? [presentation] : [];\n+  });\n+  const connected = ordered.find(\n     (entry) => entry.connection.phase === \"connected\" && entry.serverConfig !== null,\n   );\n-  return ("
+    },
+    {
+      "id": "sym:packages/client-runtime/src/connection/registry.test.ts#pins and unpins environments",
+      "parent": "file:packages/client-runtime/src/connection/registry.test.ts",
+      "level": 3,
+      "kind": "test",
+      "label": "pins and unpins environments",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Pin keeps both sessions, survives a platform takeover in state and store, unpin clears, remove clears the stored pin.",
+      "code": "+          yield* registry.setPinned(TARGET.environmentId, true);\n+          expect(yield* Ref.get(harness.storedPinned)).toEqual(\n+            new Set([SECOND_TARGET.environmentId, TARGET.environmentId]),\n+          );\n+          expect(\n+            (yield* SubscriptionRef.get(registry.entries)).get(TARGET.environmentId)?.pinned,\n+          ).toBe(true);\n+          expect(yield* Ref.get(harness.sessions)).toHaveLength(2);\n+          expect(yield* Ref.get(harness.releasedSessions)).toBe(0);\n+"
+    }
+  ],
+  "edges": [
+    {
+      "from": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "to": "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+      "kind": "calls",
+      "status": "added",
+      "label": "environmentCatalog.setPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/hooks/useEnvironmentPin.ts",
+          "side": "head",
+          "line": 48,
+          "text": "useAtomCommand(environmentCatalog.setPinned"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/connection/useConnectionController.ts#useConnectionController",
+      "to": "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+      "kind": "calls",
+      "status": "added",
+      "label": "environmentCatalog.setPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/connection/useConnectionController.ts",
+          "side": "head",
+          "line": 49,
+          "text": "environmentCatalog.setPinned,"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx#setEnvironmentPinned",
+      "to": "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+      "kind": "calls",
+      "status": "added",
+      "label": "environmentCatalog.setPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx",
+          "side": "head",
+          "line": 93,
+          "text": "runAtomCommand(appAtomRegistry, environmentCatalog.setPinned"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+      "to": "sym:packages/client-runtime/src/connection/registry.ts#setPinned",
+      "kind": "calls",
+      "status": "added",
+      "label": "registry.setPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/state/connections.ts",
+          "side": "head",
+          "line": 190,
+          "text": "registry.setPinned(input.environmentId, input.pinned)"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/connection/registry.ts#setPinned",
+      "to": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionRegistrationStore",
+      "kind": "calls",
+      "status": "added",
+      "label": "registrations.setPinned",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/connection/registry.ts",
+          "side": "head",
+          "line": 1237,
+          "text": "yield* registrations.setPinned(environmentId, pinned);"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/connection/registry.ts#make",
+      "to": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionTargetStore",
+      "kind": "db-read",
+      "status": "added",
+      "label": "storage.listPinned",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/connection/registry.ts",
+          "side": "head",
+          "line": 251,
+          "text": "new Set(yield* storage.listPinned)"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/connection/registry.ts#installPlatformRegistration",
+      "to": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionRegistrationStore",
+      "kind": "calls",
+      "status": "modified",
+      "label": "remove(id, { preservePin })",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/connection/registry.ts",
+          "side": "head",
+          "line": 745,
+          "text": ".remove(target.environmentId, { preservePin: true })"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/connection/registry.ts#register",
+      "to": "sym:packages/client-runtime/src/connection/catalog.ts#ConnectionCatalogEntry",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "entry.pinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/connection/registry.ts",
+          "side": "head",
+          "line": 628,
+          "text": "pinned ? { ...registered, pinned: true } : registered"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/connection/storage.ts#layer",
+      "to": "sym:packages/client-runtime/src/platform/storageDocument.ts#setConnectionPinnedInCatalog",
+      "kind": "calls",
+      "status": "added",
+      "label": "setConnectionPinnedInCatalog",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/connection/storage.ts",
+          "side": "head",
+          "line": 850,
+          "text": ".update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/connection/storage.ts#layer",
+      "to": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionRegistrationStore",
+      "kind": "imports",
+      "status": "added",
+      "label": "implements setPinned",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/connection/storage.ts",
+          "side": "head",
+          "line": 847,
+          "text": "setPinned: Effect.fn(\"Persistence.ConnectionRegistrationStore.setPinned\")("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/connection/storage.ts#layer",
+      "to": "sym:packages/client-runtime/src/platform/storageDocument.ts#setConnectionPinnedInCatalog",
+      "kind": "calls",
+      "status": "added",
+      "label": "setConnectionPinnedInCatalog",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/connection/storage.ts",
+          "side": "head",
+          "line": 110,
+          "text": ".update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/connection/storage.ts#layer",
+      "to": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionRegistrationStore",
+      "kind": "imports",
+      "status": "added",
+      "label": "implements setPinned",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/connection/storage.ts",
+          "side": "head",
+          "line": 107,
+          "text": "setPinned: Effect.fn(\"Persistence.ConnectionRegistrationStore.setPinned\")("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/connection/storage.ts#layer",
+      "to": "sym:packages/client-runtime/src/platform/storageDocument.ts#setConnectionPinnedInCatalog",
+      "kind": "calls",
+      "status": "added",
+      "label": "setConnectionPinnedInCatalog",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/connection/storage.ts",
+          "side": "head",
+          "line": 169,
+          "text": ".update((document) => setConnectionPinnedInCatalog(document, environmentId, pinned))"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/connection/storage.ts#layer",
+      "to": "sym:packages/client-runtime/src/platform/persistence.ts#ConnectionRegistrationStore",
+      "kind": "imports",
+      "status": "added",
+      "label": "implements setPinned",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/connection/storage.ts",
+          "side": "head",
+          "line": 166,
+          "text": "setPinned: Effect.fn(\"Persistence.ConnectionRegistrationStore.setPinned\")("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/connection/storage.ts#layer",
+      "to": "sym:packages/client-runtime/src/platform/storageDocument.ts#removeConnectionFromCatalog",
+      "kind": "calls",
+      "status": "modified",
+      "label": "remove(id, options)",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/connection/storage.ts",
+          "side": "head",
+          "line": 833,
+          "text": ".update((document) => removeConnectionFromCatalog(document, environmentId, options))"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/web/src/connection/storage.ts",
+      "to": "store:indexeddb",
+      "kind": "db-write",
+      "status": "unchanged",
+      "label": "IndexedDB catalog",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/connection/storage.ts",
+          "side": "head",
+          "line": 181,
+          "text": "indexedDB.open(DATABASE_NAME, DATABASE_VERSION)"
+        }
+      ],
+      "inferred": "only in a browser; the desktop renderer has window.desktopBridge and writes through IPC instead"
+    },
+    {
+      "from": "file:apps/web/src/connection/storage.ts",
+      "to": "file:apps/desktop/src/ipc/methods/connectionCatalog.ts",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "IPC setConnectionCatalog",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/connection/storage.ts",
+          "side": "head",
+          "line": 553,
+          "text": "bridge.setConnectionCatalog(raw, sshTunnelClaim)"
+        },
+        {
+          "path": "apps/desktop/src/preload.ts",
+          "side": "head",
+          "line": 188,
+          "text": "setConnectionCatalog: (catalog, sshTunnelClaim) =>"
+        }
+      ],
+      "inferred": "only in the desktop app, where window.desktopBridge is defined"
+    },
+    {
+      "from": "file:apps/desktop/src/ipc/methods/connectionCatalog.ts",
+      "to": "file:apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
+      "kind": "db-write",
+      "status": "unchanged",
+      "label": "store.set(catalog)",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/desktop/src/ipc/methods/connectionCatalog.ts",
+          "side": "head",
+          "line": 30,
+          "text": "if (typeof input === \"string\") return yield* store.set(input);"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile/src/connection/storage.ts",
+      "to": "store:secure-storage",
+      "kind": "db-write",
+      "status": "unchanged",
+      "label": "CONNECTION_CATALOG_KEY",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/connection/storage.ts",
+          "side": "head",
+          "line": 50,
+          "text": "const catalog = yield* CatalogStore.make();"
+        },
+        {
+          "path": "apps/mobile/src/connection/catalog-store.ts",
+          "side": "head",
+          "line": 94,
+          "text": "yield* setItem(CONNECTION_CATALOG_KEY, encoded)"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile-nitro/src/connection/storage.ts",
+      "to": "store:secure-storage",
+      "kind": "db-write",
+      "status": "unchanged",
+      "label": "setSecureItem",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/connection/storage.ts",
+          "side": "head",
+          "line": 88,
+          "text": "t3Platform().setSecureItem(CONNECTION_CATALOG_KEY, raw)"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/platform/storageDocument.ts#setConnectionPinnedInCatalog",
+      "to": "sym:packages/client-runtime/src/platform/storageDocument.ts#ConnectionCatalogDocument",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "pinnedEnvironmentIds",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/platform/storageDocument.ts",
+          "side": "head",
+          "line": 233,
+          "text": "const alreadyPinned = document.pinnedEnvironmentIds.includes(environmentId);"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
+      "to": "sym:packages/client-runtime/src/platform/storageDocument.ts#ConnectionCatalogDocument",
+      "kind": "imports",
+      "status": "unchanged",
+      "label": "catalog document schema",
+      "concepts": [
+        "database"
+      ],
+      "evidence": [
+        {
+          "path": "apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
+          "side": "head",
+          "line": 13,
+          "text": "ConnectionCatalogDocument as RuntimeConnectionCatalogDocument,"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/state/presentation.ts#orderedCatalogEntries",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/state/presentation.ts",
+          "side": "head",
+          "line": 73,
+          "text": "return orderPinnedEnvironmentsFirst([...entries.entries()], ([, entry]) => entry.pinned === true);"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/state/presentation.ts#orderedCatalogEntries",
+      "to": "sym:packages/client-runtime/src/connection/catalog.ts#ConnectionCatalogEntry",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "entry.pinned",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/state/presentation.ts",
+          "side": "head",
+          "line": 73,
+          "text": "([, entry]) => entry.pinned === true"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/state/presentation.ts#createEnvironmentSummaryAtoms",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderedCatalogEntries",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/state/presentation.ts",
+          "side": "head",
+          "line": 305,
+          "text": "const next = orderedCatalogEntries(get(input.catalogValueAtom).entries).map("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/ConnectionsSettings.tsx#ConnectionsSettingsContent",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "kind": "calls",
+      "status": "added",
+      "label": "load-balancing rows",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/ConnectionsSettings.tsx",
+          "side": "head",
+          "line": 346,
+          "text": "const loadBalancingEnvironments = orderPinnedEnvironmentsFirst("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/threads/new-task-flow-provider.tsx#NewTaskFlowProvider",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/threads/new-task-flow-provider.tsx",
+          "side": "head",
+          "line": 936,
+          "text": "return orderPinnedEnvironmentsFirst(result, (environment) => environment.isPinned);"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile/src/features/home/home-list-filter-menu.ts",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/home/home-list-filter-menu.ts",
+          "side": "head",
+          "line": 18,
+          "text": "return orderPinnedEnvironmentsFirst("
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile/src/features/archive/ArchivedThreadsRouteScreen.tsx",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/archive/ArchivedThreadsRouteScreen.tsx",
+          "side": "head",
+          "line": 30,
+          "text": "orderPinnedEnvironmentsFirst("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/features/projects/addProject.ts#addProjectEnvironmentsAtom",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/projects/addProject.ts",
+          "side": "head",
+          "line": 69,
+          "text": "return orderPinnedEnvironmentsFirst("
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/settings/ArchiveScreen.tsx",
+          "side": "head",
+          "line": 217,
+          "text": "const environments = orderPinnedEnvironmentsFirst("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/state/environments.ts#projectEnvironmentPresentation",
+      "to": "sym:packages/client-runtime/src/connection/catalog.ts#ConnectionCatalogEntry",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "entry.pinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/state/environments.ts",
+          "side": "head",
+          "line": 41,
+          "text": "pinned: presentation.entry.pinned === true,"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/web/src/state/usage.ts",
+      "to": "sym:packages/client-runtime/src/connection/catalog.ts#ConnectionCatalogEntry",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "entry.pinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/state/usage.ts",
+          "side": "head",
+          "line": 63,
+          "text": "pinned: presentation.entry.pinned === true,"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile/src/state/environments.ts",
+      "to": "sym:packages/client-runtime/src/connection/catalog.ts#ConnectionCatalogEntry",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "entry.pinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/state/environments.ts",
+          "side": "head",
+          "line": 31,
+          "text": "pinned: presentation.entry.pinned === true,"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/state/use-remote-environment-registry.ts#useRemoteConnections",
+      "to": "sym:apps/mobile/src/features/connection/useConnectionController.ts#useConnectionController",
+      "kind": "calls",
+      "status": "added",
+      "label": "setEnvironmentPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/state/use-remote-environment-registry.ts",
+          "side": "head",
+          "line": 186,
+          "text": "controller.setEnvironmentPinned(environmentId, pinned);"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+          "side": "head",
+          "line": 58,
+          "text": "const setEnvironmentPinned = useSetEnvironmentPinned();"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#handleHighlightedPinKeyDown",
+      "kind": "calls",
+      "status": "added",
+      "label": "thread.pin",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+          "side": "head",
+          "line": 151,
+          "text": "handleHighlightedPinKeyDown("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#isPinnedSectionBoundary",
+      "kind": "calls",
+      "status": "added",
+      "label": "separator",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+          "side": "head",
+          "line": 179,
+          "text": "const showPinnedBreak = isPinnedSectionBoundary("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "to": "file:apps/web/src/hooks/useOrderWhileOpen.ts",
+      "kind": "calls",
+      "status": "added",
+      "label": "freeze order while open",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+          "side": "head",
+          "line": 63,
+          "text": "const orderedEnvironments = useOrderWhileOpen("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "to": "file:apps/web/src/components/ProjectPinButton.tsx",
+      "kind": "renders",
+      "status": "added",
+      "label": "pin button",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+          "side": "head",
+          "line": 197,
+          "text": "<ProjectPinButton"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "to": "file:apps/web/src/components/ui/select.tsx",
+      "kind": "renders",
+      "status": "added",
+      "label": "SelectSeparator",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+          "side": "head",
+          "line": 186,
+          "text": "{showPinnedBreak ? <SelectSeparator /> : null}"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbar.tsx#RunContextSelector",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbar.tsx",
+          "side": "head",
+          "line": 221,
+          "text": "const setEnvironmentPinned = useSetEnvironmentPinned();"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/BranchToolbar.tsx#RunContextSelector",
+      "to": "sym:apps/web/src/hooks/useLogicalProjectEnvironments.ts#useLogicalProjectEnvironments",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "pinned-first environments",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbar.tsx",
+          "side": "head",
+          "line": 226,
+          "text": "availableEnvironments ?? [],"
+        }
+      ],
+      "inferred": "availableEnvironments is passed in by BranchToolbar's caller, which the diff does not show coming from useLogicalProjectEnvironments"
+    },
+    {
+      "from": "sym:apps/web/src/components/usage/UsagePage.tsx#UsageEnvironmentFilter",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/usage/UsagePage.tsx",
+          "side": "head",
+          "line": 1228,
+          "text": "const setEnvironmentPinned = useSetEnvironmentPinned();"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/CommandPalette.tsx#OpenCommandPaletteDialog",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/CommandPalette.tsx",
+          "side": "head",
+          "line": 459,
+          "text": "const setEnvironmentPinned = useSetEnvironmentPinned();"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/ConnectionsSettings.tsx#ConnectionsSettingsContent",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/ConnectionsSettings.tsx",
+          "side": "head",
+          "line": 288,
+          "text": "const handleSetEnvironmentPinned = useSetEnvironmentPinned();"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/ConnectionsSettings.tsx#ConnectionsSettingsContent",
+      "to": "sym:apps/web/src/components/settings/SavedEnvironmentRows.tsx#SavedBackendListRow",
+      "kind": "renders",
+      "status": "added",
+      "label": "onSetPinned",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/ConnectionsSettings.tsx",
+          "side": "head",
+          "line": 1911,
+          "text": "onSetPinned={handleSetEnvironmentPinned}"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/ConnectionsSettings.tsx#ConnectionsSettingsContent",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#isPinnedSectionBoundary",
+      "kind": "calls",
+      "status": "added",
+      "label": "Other environments heading",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/ConnectionsSettings.tsx",
+          "side": "head",
+          "line": 1931,
+          "text": "isPinnedSectionBoundary(listedEnvironments, index, (candidate) => candidate.pinned);"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/SettingsScopeSentence.tsx#ScopeMenu",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#handleHighlightedPinKeyDown",
+      "kind": "calls",
+      "status": "added",
+      "label": "thread.pin",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/SettingsScopeSentence.tsx",
+          "side": "head",
+          "line": 279,
+          "text": "handleHighlightedPinKeyDown("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/SettingsScopeSentence.tsx#EnvironmentScopeMenu",
+      "to": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/SettingsScopeSentence.tsx",
+          "side": "head",
+          "line": 396,
+          "text": "const setEnvironmentPinned = useSetEnvironmentPinned();"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/SettingsScopeSentence.tsx#EnvironmentScopeMenu",
+      "to": "sym:apps/web/src/components/settings/SettingsScopeSentence.tsx#ScopeMenu",
+      "kind": "renders",
+      "status": "added",
+      "label": "options with pin",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/SettingsScopeSentence.tsx",
+          "side": "head",
+          "line": 465,
+          "text": "onToggle: () => setEnvironmentPinned(environment.environmentId, !environment.pinned),"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/SettingsScopeContext.tsx#useResolvedSettingsScope",
+      "to": "file:apps/web/src/connection/storage.ts",
+      "kind": "reads-state",
+      "status": "added",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/SettingsScopeContext.tsx",
+          "side": "head",
+          "line": 71,
+          "text": "const catalogEntries = useAtomValue(environmentCatalog.catalogValueAtom).entries;"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts#buildProviderEnvironmentOptions",
+      "to": "sym:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts#compareProviderEnvironmentBaseOrder",
+      "kind": "calls",
+      "status": "added",
+      "label": "base order",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/ProviderSettingsPanel.logic.ts",
+          "side": "head",
+          "line": 57,
+          "text": "return compareProviderEnvironmentBaseOrder(left, right, primaryEnvironmentId);"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+      "to": "sym:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts#compareProviderEnvironmentBaseOrder",
+      "kind": "calls",
+      "status": "added",
+      "label": "searchable default",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+          "side": "head",
+          "line": 386,
+          "text": "compareProviderEnvironmentBaseOrder(left, right, primaryEnvironmentId),"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+      "to": "file:apps/web/src/components/ProjectPinButton.tsx",
+      "kind": "imports",
+      "status": "added",
+      "label": "isProjectPinShortcut",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/hooks/useEnvironmentPin.ts",
+          "side": "head",
+          "line": 10,
+          "text": "import { isProjectPinShortcut } from \"../components/ProjectPinButton\";"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/chat/useDraftEnvironmentRouting.ts#useDraftEnvironmentRouting",
+      "to": "sym:apps/web/src/hooks/useLogicalProjectEnvironments.ts#useLogicalProjectEnvironments",
+      "kind": "reads-state",
+      "status": "modified",
+      "label": "candidates",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/chat/useDraftEnvironmentRouting.ts",
+          "side": "head",
+          "line": 135,
+          "text": "? logicalProjectEnvironments"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/web/src/components/AddProjectToMachineDialog.tsx#AddProjectToMachineDialog",
+      "to": "file:apps/web/src/hooks/useAddProjectTargets.ts",
+      "kind": "reads-state",
+      "status": "modified",
+      "label": "targets",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/AddProjectToMachineDialog.tsx",
+          "side": "head",
+          "line": 110,
+          "text": "useAddProjectTargets("
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx#ConnectionsRouteScreen",
+      "to": "file:apps/mobile/src/features/connection/LocalEnvironmentList.tsx",
+      "kind": "renders",
+      "status": "added",
+      "label": "Pinned / Other lists",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx",
+          "side": "head",
+          "line": 82,
+          "text": "environments={pinnedEnvironments}"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile/src/features/connection/LocalEnvironmentList.tsx",
+      "to": "file:apps/mobile/src/features/connection/ConnectionEnvironmentRow.tsx",
+      "kind": "renders",
+      "status": "added",
+      "label": "draftUrl, onSetPinned",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/connection/LocalEnvironmentList.tsx",
+          "side": "head",
+          "line": 65,
+          "text": "draftUrl={draftUrls?.[environment.environmentId]}"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx#ConnectionsRouteScreen",
+      "to": "sym:apps/mobile/src/state/use-remote-environment-registry.ts#useRemoteConnections",
+      "kind": "calls",
+      "status": "added",
+      "label": "onSetEnvironmentPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx",
+          "side": "head",
+          "line": 25,
+          "text": "onSetEnvironmentPinned,"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx#SettingsEnvironmentsRouteScreen",
+      "to": "file:apps/mobile/src/features/connection/CloudEnvironmentRows.tsx",
+      "kind": "renders",
+      "status": "added",
+      "label": "unpinned cloud rows",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx",
+          "side": "head",
+          "line": 195,
+          "text": "connectedCloudEnvironments={unpinnedCloudEnvironments}"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx#SettingsEnvironmentsRouteScreen",
+      "to": "sym:apps/mobile/src/state/use-remote-environment-registry.ts#useRemoteConnections",
+      "kind": "calls",
+      "status": "added",
+      "label": "onSetEnvironmentPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx",
+          "side": "head",
+          "line": 39,
+          "text": "onSetEnvironmentPinned,"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx",
+      "to": "sym:apps/mobile/src/state/use-remote-environment-registry.ts#useRemoteConnections",
+      "kind": "calls",
+      "status": "added",
+      "label": "Pin switch",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx",
+          "side": "head",
+          "line": 241,
+          "text": "void connections.onSetEnvironmentPinned(environmentId, pinned)"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx#NewTaskEnvironmentPickerRouteScreen",
+      "to": "sym:apps/mobile/src/state/use-remote-environment-registry.ts#useRemoteConnections",
+      "kind": "calls",
+      "status": "added",
+      "label": "onSetEnvironmentPinned",
+      "concepts": [
+        "frontend"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx",
+          "side": "head",
+          "line": 212,
+          "text": "const { onSetEnvironmentPinned } = useRemoteConnections();"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx#NewTaskEnvironmentPickerRouteScreen",
+      "to": "sym:apps/mobile/src/features/threads/new-task-flow-provider.tsx#NewTaskFlowProvider",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "flow.environments",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx",
+          "side": "head",
+          "line": 215,
+          "text": "const pinnedEnvironments = flow.environments.filter((environment) => environment.isPinned);"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx#EnvironmentPicker",
+      "to": "sym:apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx#setEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx",
+          "side": "head",
+          "line": 101,
+          "text": "onPress={() => setEnvironmentPinned(props.environmentId, !props.pinned)}"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "sym:apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx#setEnvironmentPinned",
+      "kind": "calls",
+      "status": "added",
+      "label": "Pin toggle",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+          "side": "head",
+          "line": 80,
+          "text": "onChange={(pinned) => setEnvironmentPinned(environmentId, pinned)}"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx#EnvironmentsScreen",
+      "to": "file:apps/mobile-nitro/src/features/settings/EnvironmentRows.tsx",
+      "kind": "renders",
+      "status": "added",
+      "label": "PINNED card rows",
+      "concepts": [
+        "ui"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx",
+          "side": "head",
+          "line": 111,
+          "text": "{renderCard(\"pinned-card\", pinned)}"
+        }
+      ]
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx#EnvironmentPicker",
+      "to": "sym:apps/mobile-nitro/src/features/newChat/newChatContext.ts#useNewChatContext",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "targets",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx",
+          "side": "head",
+          "line": 164,
+          "text": "const pinnedTargets = targets.filter((target) => target.pinned);"
+        }
+      ],
+      "inferred": "targets in EnvironmentPicker come from useNewChatContext; the diff shows only the filter"
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/features/newChat/newChatContext.ts#useNewChatContext",
+      "to": "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "catalogValueAtom order",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/newChat/newChatContext.ts",
+          "side": "head",
+          "line": 102,
+          "text": "const catalog = useAtomValue(environmentCatalog.catalogValueAtom);"
+        }
+      ],
+      "inferred": "catalogValueAtom is created by the same createEnvironmentCatalogAtoms as setPinned; edge stands for that atom group"
+    },
+    {
+      "from": "sym:apps/mobile-nitro/src/navigation/rootNavigation.ts#resolveScheduledTaskEnvironmentId",
+      "to": "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+      "kind": "reads-state",
+      "status": "added",
+      "label": "catalog order fallback",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/navigation/rootNavigation.ts",
+          "side": "head",
+          "line": 374,
+          "text": "...appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.keys(),"
+        }
+      ],
+      "inferred": "catalogValueAtom is created by the same createEnvironmentCatalogAtoms as setPinned; edge stands for that atom group"
+    },
+    {
+      "from": "file:apps/mobile-nitro/src/features/projects/AddProjectScreens.tsx",
+      "to": "sym:apps/mobile-nitro/src/features/projects/addProject.ts#addProjectEnvironmentsAtom",
+      "kind": "calls",
+      "status": "added",
+      "label": "sortAddProjectEnvironmentsByLabel",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/projects/AddProjectScreens.tsx",
+          "side": "head",
+          "line": 95,
+          "text": "sortAddProjectEnvironmentsByLabel(environments),"
+        }
+      ]
+    },
+    {
+      "from": "file:apps/mobile-nitro/src/features/prompt-links/newTaskPromptLink.ts",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#createEnvironmentSummaryAtoms",
+      "kind": "reads-state",
+      "status": "modified",
+      "label": "environmentsAtom[0] fallback",
+      "concepts": [
+        "ordering"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile-nitro/src/features/prompt-links/newTaskPromptLink.ts",
+          "side": "head",
+          "line": 305,
+          "text": "appAtomRegistry.get(workspaceConnections.environmentsAtom)[0]?.environmentId ??"
+        },
+        {
+          "path": "packages/client-runtime/src/state/workspace.ts",
+          "side": "head",
+          "line": 174,
+          "text": "const { environmentsAtom } = createEnvironmentSummaryAtoms(input);"
+        }
+      ]
+    },
+    {
+      "from": "sym:packages/client-runtime/src/connection/registry.test.ts#pins and unpins environments",
+      "to": "sym:packages/client-runtime/src/connection/registry.ts#setPinned",
+      "kind": "tests",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/connection/registry.test.ts",
+          "side": "head",
+          "line": 2013,
+          "text": "yield* registry.setPinned(TARGET.environmentId, true);"
+        }
+      ]
+    },
+    {
+      "from": "file:packages/client-runtime/src/platform/storageDocument.test.ts",
+      "to": "sym:packages/client-runtime/src/platform/storageDocument.ts#setConnectionPinnedInCatalog",
+      "kind": "tests",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/platform/storageDocument.test.ts",
+          "side": "head",
+          "line": 283,
+          "text": "const pinned = setConnectionPinnedInCatalog(registered, ENVIRONMENT_ID, true);"
+        }
+      ]
+    },
+    {
+      "from": "file:packages/client-runtime/src/state/presentation.test.ts",
+      "to": "sym:packages/client-runtime/src/state/presentation.ts#orderedCatalogEntries",
+      "kind": "tests",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/state/presentation.test.ts",
+          "side": "head",
+          "line": 123,
+          "text": "it(\"orders pinned environments first and re-emits when pin state changes\""
+        }
+      ]
+    },
+    {
+      "from": "file:apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts",
+      "to": "sym:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts#buildProviderEnvironmentOptions",
+      "kind": "tests",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/ProviderSettingsPanel.logic.test.ts",
+          "side": "head",
+          "line": 114,
+          "text": "buildProviderEnvironmentOptions("
+        }
+      ]
+    },
+    {
+      "from": "file:apps/web/src/components/BranchToolbarEnvironmentSelector.browser.test.tsx",
+      "to": "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+      "kind": "tests",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.browser.test.tsx",
+          "side": "head",
+          "line": 100,
+          "text": "<BranchToolbarEnvironmentSelector"
+        }
+      ]
+    }
+  ],
+  "highlights": [
+    {
+      "title": "Pin from any environment picker",
+      "description": "Web pickers (composer selector, run context, scope, usage, command palette) get a pin button per row and the thread.pin shortcut on the highlighted row; Settings rows get a pin button and a Pin/Unpin menu item. useOrderWhileOpen keeps rows still until the menu closes.",
+      "nodeIds": [
+        "sym:apps/web/src/components/BranchToolbarEnvironmentSelector.tsx#BranchToolbarEnvironmentSelector",
+        "sym:apps/web/src/hooks/useEnvironmentPin.ts#useSetEnvironmentPinned",
+        "sym:apps/web/src/hooks/useEnvironmentPin.ts#handleHighlightedPinKeyDown",
+        "sym:apps/web/src/components/settings/SavedEnvironmentRows.tsx#SavedBackendListRow",
+        "sym:apps/web/src/components/settings/SettingsScopeSentence.tsx#ScopeMenu"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
+          "side": "head",
+          "line": 201,
+          "text": "onToggle={() => setEnvironmentPinned(env.environmentId, !env.pinned)}"
+        },
+        {
+          "path": "apps/web/src/hooks/useEnvironmentPin.ts",
+          "side": "head",
+          "line": 37,
+          "text": "\"[data-highlighted][data-pin-item-id]\","
+        }
+      ]
+    },
+    {
+      "title": "One registry command pins without reconnecting",
+      "description": "environmentCatalog.setPinned runs EnvironmentRegistry.setPinned under the environment's lease lock: it writes the store, then the in-memory pin set, then the live lease's entry and the entries map. It never closes the service scope, and the registry test checks that both sessions stay open.",
+      "nodeIds": [
+        "sym:packages/client-runtime/src/state/connections.ts#setPinned",
+        "sym:packages/client-runtime/src/connection/registry.ts#setPinned",
+        "sym:packages/client-runtime/src/connection/registry.test.ts#pins and unpins environments"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/connection/registry.ts",
+          "side": "head",
+          "line": 1198,
+          "text": "nextScopes.set(environmentId, { ...lease, entry: next });"
+        },
+        {
+          "path": "packages/client-runtime/src/connection/registry.test.ts",
+          "side": "head",
+          "line": 2021,
+          "text": "expect(yield* Ref.get(harness.releasedSessions)).toBe(0);"
+        }
+      ]
+    },
+    {
+      "title": "Pins are stored in the device's connection catalog",
+      "description": "The catalog document gains pinnedEnvironmentIds, which decodes to [] for existing catalogs. The web, mobile and Nitro storage layers implement listPinned and setPinned with setConnectionPinnedInCatalog. Desktop goes through the web layer's bridge to its encrypted store, and its migration writes an empty list.",
+      "nodeIds": [
+        "sym:packages/client-runtime/src/platform/storageDocument.ts#ConnectionCatalogDocument",
+        "sym:packages/client-runtime/src/platform/storageDocument.ts#setConnectionPinnedInCatalog",
+        "sym:apps/web/src/connection/storage.ts#layer",
+        "sym:apps/mobile/src/connection/storage.ts#layer",
+        "sym:apps/mobile-nitro/src/connection/storage.ts#layer",
+        "file:apps/desktop/src/app/DesktopConnectionCatalogStore.ts"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/platform/storageDocument.ts",
+          "side": "head",
+          "line": 30,
+          "text": "Schema.withDecodingDefaultKey(Effect.succeed([])),"
+        },
+        {
+          "path": "apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
+          "side": "head",
+          "line": 369,
+          "text": "pinnedEnvironmentIds: [],"
+        }
+      ]
+    },
+    {
+      "title": "Platform takeover keeps the pin; removal drops it",
+      "description": "When a platform environment (this machine, WSL) shadows a saved one, the registry removes the saved registration with preservePin, so the stored pin stays. A normal remove clears the pin in the store and in memory.",
+      "nodeIds": [
+        "sym:packages/client-runtime/src/connection/registry.ts#installPlatformRegistration",
+        "sym:packages/client-runtime/src/platform/storageDocument.ts#removeConnectionFromCatalog",
+        "sym:packages/client-runtime/src/connection/registry.ts#removeLocked"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/connection/registry.ts",
+          "side": "head",
+          "line": 745,
+          "text": ".remove(target.environmentId, { preservePin: true })"
+        },
+        {
+          "path": "packages/client-runtime/src/platform/storageDocument.ts",
+          "side": "head",
+          "line": 191,
+          "text": "pinnedEnvironmentIds: options?.preservePin"
+        }
+      ]
+    },
+    {
+      "title": "Shared atoms list pinned environments first",
+      "description": "orderPinnedEnvironmentsFirst is a stable split. Every presentation and summary atom now iterates the catalog through it. mapsEqual now compares order, so presentationsAtom re-emits when only the pin order changes. Mobile and Nitro lists reuse the same helper.",
+      "nodeIds": [
+        "sym:packages/client-runtime/src/state/presentation.ts#orderPinnedEnvironmentsFirst",
+        "sym:packages/client-runtime/src/state/presentation.ts#orderedCatalogEntries",
+        "sym:packages/client-runtime/src/state/presentation.ts#mapsEqual",
+        "sym:packages/client-runtime/src/state/presentation.ts#createEnvironmentSummaryAtoms",
+        "sym:apps/mobile/src/features/threads/new-task-flow-provider.tsx#NewTaskFlowProvider",
+        "sym:apps/mobile-nitro/src/features/projects/addProject.ts#addProjectEnvironmentsAtom"
+      ],
+      "evidence": [
+        {
+          "path": "packages/client-runtime/src/state/presentation.ts",
+          "side": "head",
+          "line": 169,
+          "text": "for (const [environmentId] of orderedCatalogEntries(get(input.catalogValueAtom).entries)) {"
+        },
+        {
+          "path": "packages/client-runtime/src/state/presentation.ts",
+          "side": "head",
+          "line": 34,
+          "text": "if (leftEntry[0] !== rightEntry[0] || leftEntry[1] !== rightEntry[1]) {"
+        }
+      ]
+    },
+    {
+      "title": "Implicit defaults keep the old order, with gaps",
+      "description": "Sites that took the first item as a default re-sort with a base order (provider settings, scope, command palette, add project, new chat, scheduled tasks), so a pin only moves rows. The unchanged Nitro prompt-link fallback still takes environmentsAtom[0], which is now the first pinned environment.",
+      "nodeIds": [
+        "sym:apps/web/src/components/settings/ProviderSettingsPanel.logic.ts#compareProviderEnvironmentBaseOrder",
+        "sym:apps/web/src/components/settings/SettingsScopeContext.tsx#useResolvedSettingsScope",
+        "sym:apps/web/src/components/CommandPalette.tsx#OpenCommandPaletteDialog",
+        "sym:apps/mobile-nitro/src/features/newChat/newChatContext.ts#useNewChatContext",
+        "sym:apps/mobile-nitro/src/navigation/rootNavigation.ts#resolveScheduledTaskEnvironmentId",
+        "file:apps/mobile-nitro/src/features/prompt-links/newTaskPromptLink.ts"
+      ],
+      "evidence": [
+        {
+          "path": "apps/web/src/components/settings/SettingsScopeContext.tsx",
+          "side": "head",
+          "line": 76,
+          "text": "// Keep implicit target resolution in catalog order so pinning only changes picker order."
+        },
+        {
+          "path": "apps/mobile-nitro/src/features/prompt-links/newTaskPromptLink.ts",
+          "side": "head",
+          "line": 305,
+          "text": "appAtomRegistry.get(workspaceConnections.environmentsAtom)[0]?.environmentId ??"
+        }
+      ],
+      "inferred": "the prompt-link gap only matters when no project exists and the user has pinned an environment that is not first in catalog order"
+    },
+    {
+      "title": "Mobile screens split Pinned and Other environments",
+      "description": "Both mobile apps render a Pinned section above Other environments in settings and in the new-task / new-chat pickers, with a pin toggle on each row and a Pin switch on the detail screen. ConnectionsRouteScreen lifts URL drafts so an unsaved edit survives the row moving lists.",
+      "nodeIds": [
+        "sym:apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx#ConnectionsRouteScreen",
+        "sym:apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx#SettingsEnvironmentsRouteScreen",
+        "sym:apps/mobile/src/features/threads/NewTaskContextPickerScreens.tsx#NewTaskEnvironmentPickerRouteScreen",
+        "sym:apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx#EnvironmentsScreen",
+        "sym:apps/mobile-nitro/src/features/newChat/NewChatEnvironmentScreen.tsx#EnvironmentPicker"
+      ],
+      "evidence": [
+        {
+          "path": "apps/mobile/src/features/connection/ConnectionsRouteScreen.tsx",
+          "side": "head",
+          "line": 33,
+          "text": "const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});"
+        },
+        {
+          "path": "apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx",
+          "side": "head",
+          "line": 111,
+          "text": "{renderCard(\"pinned-card\", pinned)}"
+        }
+      ]
+    }
+  ],
+  "patterns": [
+    {
+      "id": "i18n-catalogs",
+      "label": "Pin strings per locale",
+      "name": "Translation catalogs gain the pin strings",
+      "verdict": "mechanical",
+      "summary": "All 22 web and mobile locale files append the same 12 (web) or 10 (mobile) keys; the one removed line per file is the trailing-comma change on the previous last key.",
+      "files": [
+        "apps/mobile/src/i18n/translations/de.json",
+        "apps/mobile/src/i18n/translations/en.json",
+        "apps/mobile/src/i18n/translations/es.json",
+        "apps/mobile/src/i18n/translations/fr.json",
+        "apps/mobile/src/i18n/translations/ja.json",
+        "apps/mobile/src/i18n/translations/ko.json",
+        "apps/mobile/src/i18n/translations/pl.json",
+        "apps/mobile/src/i18n/translations/pt-BR.json",
+        "apps/mobile/src/i18n/translations/ru.json",
+        "apps/mobile/src/i18n/translations/sv.json",
+        "apps/mobile/src/i18n/translations/zh.json",
+        "apps/web/src/i18n/translations/de.json",
+        "apps/web/src/i18n/translations/en.json",
+        "apps/web/src/i18n/translations/es.json",
+        "apps/web/src/i18n/translations/fr.json",
+        "apps/web/src/i18n/translations/ja.json",
+        "apps/web/src/i18n/translations/ko.json",
+        "apps/web/src/i18n/translations/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json",
+        "apps/web/src/i18n/translations/sv.json",
+        "apps/web/src/i18n/translations/zh.json"
+      ],
+      "match": [
+        {
+          "line": ".",
+          "path": "/i18n/translations/[^/]+\\.json$"
+        }
+      ]
+    },
+    {
+      "id": "test-fixtures",
+      "label": "Fixtures gain pin fields",
+      "name": "Test mocks and fixtures add listPinned / setPinned / pinned: false",
+      "verdict": "mechanical",
+      "summary": "Existing tests' service mocks and fixtures add the new required members so they still type-check.",
+      "match": [
+        {
+          "line": "^\\+\\s*(isPinned|pinned): (false|input\\.isPinned \\?\\? false),?$",
+          "path": "\\.test\\.tsx?$|showcase"
+        },
+        {
+          "line": "^\\+\\s*(listPinned|setPinned): ",
+          "path": "\\.test\\.tsx?$"
+        },
+        {
+          "line": "^\\+\\s*pinnedEnvironmentIds: \\[\\],?$",
+          "path": "\\.test\\.tsx?$"
+        }
+      ]
+    },
+    {
+      "id": "storage-layers",
+      "label": "Storage layer pin ops",
+      "name": "Each platform's storage layer implements listPinned / setPinned",
+      "verdict": "check-once",
+      "summary": "web, mobile and Nitro storage.ts add the same two operations, two error names and the options pass-through on remove; check one and diff the other two.",
+      "match": [
+        {
+          "line": ".",
+          "path": "^apps/(web|mobile|mobile-nitro)/src/connection/storage\\.ts$"
+        }
+      ]
+    },
+    {
+      "id": "base-order-defaults",
+      "label": "Defaults keep base order",
+      "name": "Implicit default re-sorted with a base order that ignores pins",
+      "verdict": "port",
+      "summary": "Where a default was list[0], the PR re-sorts by primary/label/id or walks catalog order. Compare each with the old default: AddProjectToMachineDialog and useDraftEnvironmentRouting now use a base order that differs slightly from before.",
+      "match": [
+        {
+          "line": "BaseOrder|environmentBaseOrder|sortAddProjectEnvironmentsByLabel|defaultTarget|defaultTargets|catalogOrderedEnvironments|catalogEntries\\.keys|environmentCatalog\\.catalogValueAtom\\)\\.entries\\.keys"
+        }
+      ]
+    },
+    {
+      "id": "pin-toggle-ui",
+      "label": "Pin toggle per row",
+      "name": "Picker and settings rows gain a pin toggle",
+      "verdict": "check-once",
+      "summary": "Web rows reuse ProjectPinButton; React Native and Nitro rows add a pin Pressable with the same filled/muted icon states.",
+      "match": [
+        {
+          "line": "ProjectPinButton|PinIcon|PinOffIcon|name=\"pin\"|onTogglePinned|onSetPinned|onSetEnvironmentPinned|setEnvironmentPinned|handleSetEnvironmentPinned|pinShortcutLabel|data-pin-item-id|handleHighlightedPinKeyDown|aria-pressed|accessibilityState=\\{\\{ selected"
+        }
+      ]
+    },
+    {
+      "id": "pinned-sections",
+      "label": "Pinned / Other sections",
+      "name": "Lists split into Pinned and Other environments",
+      "verdict": "check-once",
+      "summary": "Separators or headings at the pinned boundary: isPinnedSectionBoundary on web, filter(pinned) / filter(!pinned) sections on mobile and Nitro.",
+      "match": [
+        {
+          "line": "isPinnedSectionBoundary|showPinnedBreak|showPinnedHeading|showOtherHeading|section heading for (pinned|unpinned) environments|SelectSeparator|MenuSeparator|pinnedEnvironments|otherEnvironments|unpinned\\w*Environments|pinnedTargets|otherTargets"
+        }
+      ]
+    },
+    {
+      "id": "pinned-first-order",
+      "label": "Pinned-first sort",
+      "name": "Lists sort pinned first",
+      "verdict": "check-once",
+      "summary": "orderPinnedEnvironmentsFirst or a pinned comparator ahead of the old sort; useOrderWhileOpen freezes the order while a menu is open.",
+      "match": [
+        {
+          "line": "orderPinnedEnvironmentsFirst|useOrderWhileOpen|ordered\\w*\\b|[aA]Pinned|[bB]Pinned|leftPinned|rightPinned|pinnedRank|pinned \\? -1 : 1|pinnedIds"
+        }
+      ]
+    },
+    {
+      "id": "pinned-field",
+      "label": "pinned flag plumbing",
+      "name": "View models carry pinned / isPinned",
+      "verdict": "mechanical",
+      "summary": "Presentation, summary, option and row types gain pinned or isPinned, copied from entry.pinned === true.",
+      "match": [
+        {
+          "line": "^[+-]\\s*(readonly )?(isPinned|pinned)\\??[:,]|entry\\.pinned|\\.isPinned|isPinned:"
+        }
+      ]
+    }
+  ]
+}

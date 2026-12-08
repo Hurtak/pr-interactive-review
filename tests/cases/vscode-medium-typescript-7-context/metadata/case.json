@@ -1,0 +1,17 @@
+{
+  "repository": "microsoft/vscode",
+  "number": 331798,
+  "url": "https://github.com/microsoft/vscode/pull/331798",
+  "title": "Add TypeScript 7 context support",
+  "headSha": "fc0728535883371632f0409e7e758859e8e643c0",
+  "mergeBaseSha": "e6a38b7e53d487c90c842a442ff7345820d26065",
+  "additions": 7073,
+  "deletions": 1702,
+  "state": "merged",
+  "changedFiles": 30,
+  "expectedDiffSource": "github",
+  "coverage": [
+    "Explain the TypeScript 6 and TypeScript 7 language-context paths and how the extension selects between them.",
+    "Keep the service split and the new providers visible in the graph and walkthrough."
+  ]
+}

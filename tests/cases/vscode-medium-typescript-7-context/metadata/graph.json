@@ -1,0 +1,2653 @@
+{
+  "pr": {
+    "number": 331798,
+    "title": "Add TypeScript 7 context support",
+    "url": "https://github.com/microsoft/vscode/pull/331798",
+    "author": "dbaeumer",
+    "state": "MERGED",
+    "isDraft": false,
+    "mergedAt": "2026-08-21T12:32:45Z",
+    "baseRef": "main",
+    "headSha": "fc0728535883371632f0409e7e758859e8e643c0",
+    "baseSha": "e6a38b7e53d487c90c842a442ff7345820d26065",
+    "additions": 7073,
+    "deletions": 1702,
+    "changedFiles": 30,
+    "summary": "Adds a TypeScript 7 (native tsgo) path to Copilot's TypeScript language context and NES rename. LanguageContextServiceImpl and NesRenameContribution now pick a TS 6 implementation (the existing tsserver-plugin client, moved into tsc6/), a new TS 7 implementation that ports the plugin's context engine onto the @typescript/native API inside the extension host, or a null one, based on the TS extension's useTsgo setting and a new experimental typescript7.enabled setting. Review the 1,500 removed lines as a move into tsContextService.ts, tsc6/ and telemetrySender.ts, and focus on the new ts7/ code, its server connection and the activation telemetry labels.",
+    "pseudocode": "+setting github.copilot.chat.languageContext.typescript7.enabled = false\n+engine = !js/ts.experimental.useTsgo ? TS6 : typescript7.enabled ? TS7 : Null\n on context request from inline completions or NES\n-  tsserverRequest('_.copilot.context') → Copilot tsserver plugin\n+  TS6: tsserverRequest('_.copilot.context') → Copilot tsserver plugin\n+  TS7: TS 7 server pipe → @typescript/native → engine in extension host\n+  Null: no context\n on NES prepareRename / postRename\n-  tsserverRequest('_.copilot.prepareNesRename' | '_.copilot.postNesRename')\n+  TS6: same requests · TS7: prepareNesRename / nesRename · Null: no rename\n+on useTsgo | typescript7.enabled change: swap engine, checkRegistration()\n on TypeScript extension activation failure\n+  sendActivationFailedTelemetry(…, useTypeScript7 ? 'ts6' : 'ts7')"
+  },
+  "concepts": [
+    {
+      "id": "ts-context",
+      "label": "Language context",
+      "description": "The TypeScript context items Copilot completions and NES receive, now computed by a TS 6 (tsserver plugin) or a TS 7 (in-extension) engine.",
+      "pseudocode": " getContext(document, position) → Trait | CodeSnippet items\n-  ComputeContextResponse from the tsserver plugin\n+  TS6: ComputeContextResponse from the tsserver plugin\n+  TS7: ComputeContextResponse from the ported engine\n+  Null: isActivated() false, no items\n populateCache → RunnableResultManager → getContext\n+  TS6, TS7 inherit the cache, NeighborFileModel, budgets\n+  TS7: server sourceFile.text !== document.getText() → no items"
+    },
+    {
+      "id": "nes-rename",
+      "label": "NES rename",
+      "description": "Next-edit-suggestion rename checks and edits, split the same way into TS 6 and TS 7 services.",
+      "pseudocode": " command github.copilot.nes.prepareRename(uri, position, …)\n-  tsserverRequest('_.copilot.prepareNesRename', budget 300)\n+  nesRenameService.prepare(…, 300): TS6 | TS7 | Null\n+  Null → canRename: no\n+  throws → sendPrepareNesRenameFailureTelemetry, canRename: no\n+  TS7: symbol gone → validate on pre-edit text, onOldState\n command github.copilot.nes.postRename(uri, position, …)\n-  tsserverRequest('_.copilot.postNesRename')\n+  nesRenameService.postRename(…) → RenameGroup[]; Null → []\n+  TS7: references on pre-edit text, minus library files"
+    },
+    {
+      "id": "communication",
+      "label": "Cross-process calls",
+      "description": "tsserverRequest commands to the TS 6 server plugin and the @typescript/native pipe to the TS 7 language server.",
+      "pseudocode": " Copilot extension → tsserver: typescript.tsserverRequest\n   _.copilot.ping | context | prepareNesRename | postNesRename\n+  only while js/ts.experimental.useTsgo is off\n+Copilot extension → TS 7 extension: activate()\n+  getExtension('typescriptteam.vscode-typescript')\n+    ?? getExtension('typescriptteam.native-preview')\n+  pipe = initializeAPIConnection()\n+  onLanguageServerInitialized → reconnect\n+Copilot extension → TS 7 server over the pipe\n+  API.fromLSPConnection({ pipe }) → updateSnapshot, checker\n+  one shared connection, closed with the last TypeScript7Api"
+    },
+    {
+      "id": "observability",
+      "label": "Telemetry",
+      "description": "TelemetrySender, moved out of languageContextService.ts, now also tags activation failures with a TS version.",
+      "pseudocode": " event typescript-context-plugin.activation.failed\n   { location, part, message, stack, version }\n isTypeScriptRunning(): 'TypeScript extension not found'\n-  sendActivationFailedTelemetry(…, message, stack: undefined)\n+  sendActivationFailedTelemetry(…, message,\n+    stack: useTypeScript7 ? 'ts6' : 'ts7')\n isTypeScriptRunning(): activate() throws\n-  sendActivationFailedTelemetry(…, error.message, error.stack)\n+  sendActivationFailedTelemetry(…, error.message, error.stack,\n+    version: useTypeScript7 ? 'ts6' : 'ts7')\n+TelemetrySender used by TS6 and TS7 services\n+NES prepare throws → sendPrepareNesRenameFailureTelemetry"
+    },
+    {
+      "id": "infra",
+      "label": "Settings",
+      "description": "The new github.copilot.chat.languageContext.typescript7.enabled setting and the TS extension's useTsgo switch that pick the engine.",
+      "pseudocode": "+github.copilot.chat.languageContext.typescript7.enabled\n+  boolean, default false, tags [experimental]\n js/ts.experimental.useTsgo ?? typescript.experimental.useTsgo\n TypeScriptLanguageContext experiment → register provider\n-useTsgo any                         → TS6\n+useTsgo off                         → TS6\n+useTsgo on, typescript7.enabled on  → TS7\n+useTsgo on, typescript7.enabled off → Null\n+either changes → swap engine, checkRegistration()"
+    },
+    {
+      "id": "tests",
+      "label": "Tests",
+      "description": "Vitest suites for the TS 7 extension lookup, the TS 7 context engine and TS 7 NES rename.",
+      "pseudocode": "+suite 'TypeScript service': getVersion7Extension lookup order\n+suite 'TypeScript 7 context engine'\n+  computeContext on serverPlugin context fixtures\n+suite.skip 'TypeScript 7 NES rename engine'\n+  prepareNesRename, nesRename on serverPlugin nes fixtures"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "repo:extensions",
+      "parent": null,
+      "level": 0,
+      "kind": "service",
+      "label": "Copilot extension",
+      "status": "modified",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "The Copilot Chat extension (extensions/copilot): its TypeScript language-context feature gains a TS 7 engine beside the existing TS 6 one.",
+      "pseudocode": " class LanguageContextServiceImpl\n-  owns cache, neighbor files, TelemetrySender; calls tsserver\n+  delegates to TS6 | TS7 | NullTSLanguageContextService\n+    TS6, TS7 extend AbstractTSLanguageContextService\n class NesRenameContribution\n-  calls tsserver itself\n+  delegates to TS6 | TS7 | NullNesRenameService\n+class TypeScript7Api: one shared @typescript/native connection\n+TS 7 engine: ContextProviders, runnables, validateNesRename\n+ConfigKey.TypeScript7LanguageContext"
+    },
+    {
+      "id": "svc:ts6-plugin",
+      "parent": null,
+      "level": 0,
+      "kind": "service",
+      "label": "TS 6 tsserver plugin",
+      "status": "unchanged",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "Copilot's tsserver plugin (serverPlugin/), loaded into the TS 6 tsserver; it answers the _.copilot.* requests the TS 6 path sends. Unchanged."
+    },
+    {
+      "id": "ext:vscode-ts",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "Built-in TS extension",
+      "status": "unchanged",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "vscode.typescript-language-features: owns the useTsgo setting and forwards typescript.tsserverRequest to tsserver."
+    },
+    {
+      "id": "ext:ts7-extension",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "TS 7 extension",
+      "status": "unchanged",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "typescriptteam.vscode-typescript (or the older typescriptteam.native-preview): hands Copilot a pipe to its TS 7 language server."
+    },
+    {
+      "id": "ext:tsgo",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "TS 7 language server",
+      "status": "unchanged",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "The native (Go) TypeScript 7 server, queried through the @typescript/native unstable async API over an LSP pipe."
+    },
+    {
+      "id": "mod:copilot/manifest",
+      "parent": "repo:extensions",
+      "level": 1,
+      "kind": "module",
+      "label": "Extension manifest",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "package.json and package.nls.json: declare the new experimental typescript7.enabled setting.",
+      "pseudocode": " contributes.configuration\n+  \"github.copilot.chat.languageContext.typescript7.enabled\": {\n+    type: boolean, default: false, scope: resource,\n+    tags: [experimental], agentsWindow: { default: false } }\n   \"github.copilot.chat.languageContext.typescript.items\": …\n package.nls\n+  \"Enables the TypeScript language context provider for inline\n+   suggestions when using TS7 language services\""
+    },
+    {
+      "id": "mod:copilot/platform",
+      "parent": "repo:extensions",
+      "level": 1,
+      "kind": "module",
+      "label": "Platform services",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Shared platform services: configuration gains the TypeScript7LanguageContext key; the context-provider registry is where completions and NES pick up the context.",
+      "pseudocode": " ConfigKey.TypeScriptLanguageContext: ExperimentBased, true\n+ConfigKey.TypeScript7LanguageContext = defineSetting<boolean>(\n+  'chat.languageContext.typescript7.enabled',\n+  ConfigType.Simple, false)\n ILanguageContextProviderService.registerContextProvider(\n   provider, [Completions, NES])"
+    },
+    {
+      "id": "mod:copilot/wiring",
+      "parent": "repo:extensions",
+      "level": 1,
+      "kind": "module",
+      "label": "Extension wiring",
+      "status": "unchanged",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Where the extension registers its services and contributions (unchanged; shows how the changed classes are reached)."
+    },
+    {
+      "id": "mod:copilot/ts-context",
+      "parent": "repo:extensions",
+      "level": 1,
+      "kind": "module",
+      "label": "Context entry",
+      "status": "modified",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "The shared layer: LanguageContextServiceImpl and NesRenameContribution now delegate to a TS 6, TS 7 or null implementation; the common base, version helpers and telemetry move into their own files.",
+      "pseudocode": " LanguageContextServiceImpl\n-  populateCache, getContext: tsserverRequest, own cache\n+  populateCache, getContext, … → tsLanguageContextService\n+  tsLanguageContextService = !runsVersion7() ? TS6\n+    : isVersion7SupportEnabled() ? TS7 : Null\n InlineCompletionContribution\n+  isTypeScriptRunning: TS 7 extension when runsVersion7()\n+  register: not running or not activated → unregister()\n NesRenameContribution\n-  prepareRename, postRename: tsserverRequest\n+  prepareRename, postRename → TS6 | TS7 | NullNesRenameService\n+AbstractTSLanguageContextService, NullTSLanguageContextService"
+    },
+    {
+      "id": "mod:copilot/tsc6",
+      "parent": "repo:extensions",
+      "level": 1,
+      "kind": "module",
+      "label": "TS 6 engine (tsc6/)",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "The previous tsserver-plugin client code, moved out of languageContextService.ts and nesRenameService.ts.",
+      "pseudocode": "+class TS6LanguageContextService\n+    extends AbstractTSLanguageContextService\n   isActivated → tsserverRequest('_.copilot.ping')\n   populateCache → tsserverRequest('_.copilot.context')\n+class TS6NesRenameService implements NesRenameService\n   isActivated → tsserverRequest('_.copilot.ping')\n   prepare → tsserverRequest('_.copilot.prepareNesRename')\n   postRename → tsserverRequest('_.copilot.postNesRename')"
+    },
+    {
+      "id": "mod:copilot/ts7-host",
+      "parent": "repo:extensions",
+      "level": 1,
+      "kind": "module",
+      "label": "TS 7 services (ts7/)",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "TS 7 language-context and NES rename services plus the shared, ref-counted connection to the TS 7 language server.",
+      "pseudocode": "+class TypeScript7Api { static connection, refCount }\n+  getApi → activate TS 7 extension, initializeAPIConnection(),\n+    API.fromLSPConnection({ pipe })\n+  onLanguageServerInitialized → drop api, onDidReconnect\n+class TS7LanguageContextService\n+  populateCache → computeContext on a fresh snapshot\n+  server text !== editor text → cancelled; never rejects\n+  onDidReconnect → runnableResultManager.clear()\n+class TS7NesRenameService\n+  prepare → prepareNesRename within timeBudget\n+  postRename → nesRename, no time limit"
+    },
+    {
+      "id": "mod:copilot/ts7-engine",
+      "parent": "repo:extensions",
+      "level": 1,
+      "kind": "module",
+      "label": "TS 7 providers (ts7/)",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "A port of the tsserver plugin's context engine onto the @typescript/native API: provider dispatch, runnables, snippet emission and rename validation.",
+      "pseudocode": "+computeContext(result, session, project, sourceFile, position)\n+  providers from the cursor token up to SourceFile:\n+    SourceFile, Function, Accessor, Class, Constructor,\n+    Method, Module\n+  runnables: CompilerOptions, Signature, TypeOfLocals,\n+    TypeOfExpression, Imports, NeighborFiles, SuperClass\n+  tiers primary → secondary → tertiary, within CharacterBudget\n+  CodeSnippetBuilder: no snippets from library files\n+prepareNesRename → validateNesRename\n+  symbol gone → retry on the pre-edit text\n+nesRename → references on the pre-edit text → RenameGroup[]"
+    },
+    {
+      "id": "file:extensions/copilot/package.json",
+      "parent": "mod:copilot/manifest",
+      "level": 2,
+      "kind": "config",
+      "label": "package.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Declares github.copilot.chat.languageContext.typescript7.enabled (boolean, default false, experimental). The closing brace before the next setting lost its newline, which is still valid JSON.",
+      "path": "extensions/copilot/package.json",
+      "language": "json",
+      "lines": {
+        "added": 12,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/copilot/package.nls.json",
+      "parent": "mod:copilot/manifest",
+      "level": 2,
+      "kind": "config",
+      "label": "package.nls.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Adds the description string for the new TS 7 setting.",
+      "path": "extensions/copilot/package.nls.json",
+      "language": "json",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+      "parent": "mod:copilot/ts-context",
+      "level": 2,
+      "kind": "file",
+      "label": "languageContextService.ts",
+      "status": "modified",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Shrinks from ~1,600 to ~650 lines: LanguageContextServiceImpl becomes a facade that picks TS 6, TS 7 or null, swaps it on setting changes and re-emits its events; InlineCompletionContribution also checks the TS 7 extension.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 79,
+        "removed": 1548
+      },
+      "pseudocode": " class LanguageContextServiceImpl\n-  RunnableResultManager, NeighborFileModel, TelemetrySender\n+  constructor: runsTS7 ? (enableTS7 ? TS7 : Null) : TS6\n+  on affectsVersion(e) | TypeScript7LanguageContext change\n+    runsTS7: TS6 | TS7 | Null → enableTS7 ? TS7 : Null\n+    !runsTS7: TS7 | Null → TS6\n+    dispose old service, bindEvents()\n+  bindEvents: re-fire the new service's three events\n InlineCompletionContribution.isTypeScriptRunning()\n-  ext = getExtension('vscode.typescript-language-features')\n+  ext = useTypeScript7 ? getVersion7Extension()\n+    : getExtension('vscode.typescript-language-features')"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts",
+      "parent": "mod:copilot/ts-context",
+      "level": 2,
+      "kind": "file",
+      "label": "nesRenameService.ts",
+      "status": "modified",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "NesRenameContribution keeps the commands and telemetry but delegates prepare/postRename to a TS 6, TS 7 or null NesRenameService chosen by the same two settings.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 113,
+        "removed": 152
+      },
+      "pseudocode": " class NesRenameContribution\n+  nesRenameService = !runsVersion7() ? TS6\n+    : isVersion7SupportEnabled() ? TS7 : Null\n+  on affectsVersion | TypeScript7LanguageContext: swap service\n prepareRename(document, position, oldName, newName, …)\n-  ping once, tsserverRequest('_.copilot.prepareNesRename')\n+  service.isActivated(document) && service.prepare(…, 300)\n+  'error' in body | throw → sendPrepareNesRenameFailure…\n postRename(document, position, oldName, newName, …)\n-  tsserverRequest('_.copilot.postNesRename')\n+  service.postRename(…); throws → []\n+class NullNesRenameService: never activated, canRename no"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts",
+      "parent": "mod:copilot/ts-context",
+      "level": 2,
+      "kind": "file",
+      "label": "telemetrySender.ts",
+      "status": "added",
+      "concepts": [
+        "observability"
+      ],
+      "summary": "TelemetrySender moved here from languageContextService.ts so both engines can use it; sendActivationFailedTelemetry gains a version argument.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts",
+      "language": "ts",
+      "lines": {
+        "added": 423,
+        "removed": 0
+      },
+      "pseudocode": "-class TelemetrySender\n+export class TelemetrySender\n   sendRequestTelemetry, sendSpeculativeRequestTelemetry\n   sendRequestOnTimeoutTelemetry, sendRequestFailureTelemetry\n   sendRequestCancelledTelemetry, sendIntegrationTelemetry\n   sendActivationTelemetry, sendInlineCompletionProvider…\n   sendActivationFailedTelemetry(location, part, message,\n     stack?, version?)"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/test/tsService.spec.ts",
+      "parent": "mod:copilot/ts-context",
+      "level": 2,
+      "kind": "test-file",
+      "label": "tsService.spec.ts",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Checks that getVersion7Extension prefers typescriptteam.vscode-typescript and falls back to typescriptteam.native-preview.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/test/tsService.spec.ts",
+      "language": "ts",
+      "lines": {
+        "added": 44,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "api.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context",
+        "nes-rename"
+      ],
+      "summary": "Engine entry points: ContextProviders maps AST kinds to providers and runs their runnables in three priority tiers; prepareNesRename / nesRename compute rename checks and edits.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+      "language": "ts",
+      "lines": {
+        "added": 299,
+        "removed": 0
+      },
+      "pseudocode": "+computeContext(result, session, project, document, position)\n+  tokenInfo = getRelevantTokens(sourceFile, position)\n+  addPrimary(CompilerOptionsRunnable)\n+  for node from touching ?? token up to SourceFile\n+    Factories.get(node.kind)?.(node).provide(collector)\n+  run primary, secondary, tertiary; RecoverableError → errors\n+prepareNesRename: no oldName | newName → no\n+  doPrepareNesRename; unavailable && lastSymbolRename →\n+    runWithTemporaryFileUpdate(oldText): onOldState = true\n+nesRename: getReferencedSymbolsForNode on oldText\n+  library definition → []; skip library refs, renamed range\n+runWithTemporaryFileUpdate: missing on api → cb never runs"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "baseContextProviders.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Shared runnables (compiler options, signatures, locals, neighbour files, imports, expression types) and FunctionLikeContextProvider.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts",
+      "language": "ts",
+      "lines": {
+        "added": 523,
+        "removed": 0
+      },
+      "pseudocode": "+CompilerOptionsRunnable: Version, Module, ModuleResolution,\n+  Target, Lib traits\n+SignatureRunnable: parameter and return types\n+TypeOfLocalsRunnable: types of block-scoped variables in scope\n+TypeOfExpressionRunnable: after `x.`, the type of x\n+ImportsRunnable: imported classes, interfaces, enums, modules\n+TypesOfNeighborFilesRunnable: neighbor files' exported types\n+FunctionLikeContextProvider.provide\n+  primary Signature\n+  first callable provider: TypeOfLocals, TypeOfExpression\n+  secondary Imports; tertiary TypesOfNeighborFiles"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "classContextProvider.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "ClassContextProvider and WholeClassContextProvider: super-class runnables and blueprints from similar classes.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts",
+      "language": "ts",
+      "lines": {
+        "added": 220,
+        "removed": 0
+      },
+      "pseudocode": "+ClassContextProvider.create(declaration)\n+  members.length === 0 → WholeClassContextProvider\n+ClassContextProvider: primary SuperClassRunnable\n+WholeClassContextProvider: SuperClassRunnable\n+  enableBlueprintSearch() → SimilarClassRunnable\n+SuperClassRunnable: extends class, implemented interfaces\n+ClassBlueprintSearch: classes referencing the same heritage\n+  most matched abstract members → snippet of that class"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/code.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "code.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "CodeSnippetBuilder: emits declaration snippets (classes, functions, type parameters) for context items.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/code.ts",
+      "language": "ts",
+      "lines": {
+        "added": 663,
+        "removed": 0
+      },
+      "pseudocode": "+class CodeSnippetBuilder implements SnippetProvider\n+  addDeclaration(node): node lines if canUseSourceFile\n+  addTypeSymbol by flags: Class | Interface | Enum | Function\n+    | Module | TypeLiteral; TypeAlias → nothing\n+  addEmitter: session.getCachedCode(key) ?? emitter.emit()\n+  canUseSourceFile: not current file, not a library file\n+  snippet(key) → CodeSnippet(source, additionalSources, lines)\n+Class, Interface, Enum, TypeLiteral, Function, Module emitters"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "contextProvider.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Engine core: RequestContext, ComputeContextSession, ContextResult, runnable collector with primary/secondary/tertiary tiers, CharacterBudget and cost model.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts",
+      "language": "ts",
+      "lines": {
+        "added": 752,
+        "removed": 0
+      },
+      "pseudocode": "+class RequestContext(neighborFiles, clientSideRunnableResults)\n+class ComputeContextSession: enableBlueprintSearch() = false\n+class ContextResult(primaryBudget, secondaryBudget)\n+  manageContextItem: client has the key → reference\n+  toJson → ComputeContextResponse.OK\n+class RunnableResult\n+  addTrait → primaryBudget; addSnippet → primary | secondary\n+AbstractContextRunnable.compute: skip if primary exhausted\n+class ContextRunnableCollector: primary | secondary | tertiary\n+  sort by cost, then priority\n+  ClientBased cache hit → CacheBasedContextRunnable\n+class CharacterBudget(budget, lowWaterMark = 256)"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "functionContextProvider.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "FunctionContextProvider for function declarations, arrow functions and function expressions.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts",
+      "language": "ts",
+      "lines": {
+        "added": 28,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "methodContextProvider.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Method, accessor and constructor providers, including super-class and sub-type method lookup.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts",
+      "language": "ts",
+      "lines": {
+        "added": 481,
+        "removed": 0
+      },
+      "pseudocode": "+MethodContextProvider.provide\n+  enableBlueprintSearch() → SimilarMethodRunnable\n+  function-like runnables; secondary PropertiesTypeRunnable\n+AccessorProvider: function-like + PropertiesTypeRunnable\n+ConstructorContextProvider\n+  enableBlueprintSearch() → SimilarConstructorRunnable\n+MethodBlueprintSearch.create\n+  private and class extends → PrivateMethodBlueprintSearch\n+  member on a super class → FindMethodInSubclassSearch\n+  on interface | type literal → FindMethodInHierarchySearch\n+PropertiesTypeRunnable: member types of class, super classes\n+getTypeExcludes: classes named in heritage clauses"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/moduleContextProvider.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "moduleContextProvider.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "ModuleContextProvider for namespace/module declarations: imports, locals, neighbour-file and expression types.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/moduleContextProvider.ts",
+      "language": "ts",
+      "lines": {
+        "added": 43,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts",
+      "parent": "mod:copilot/ts7-host",
+      "level": 2,
+      "kind": "file",
+      "label": "ts7/nesRenameService.ts",
+      "status": "added",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "TS7NesRenameService: prepare and postRename on a fresh API snapshot, calling the ported prepareNesRename / nesRename.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 118,
+        "removed": 0
+      },
+      "pseudocode": "+class TS7NesRenameService implements NesRenameService\n+  isActivated: typescript(react) && getApi() !== undefined\n+  prepare(…, startTime, timeBudget)\n+    snapshot = updateSnapshot({ openFiles: [uri] })\n+    sourceFile.text !== document.getText() → canRename: no\n+    prepareNesRename(…, CancellationTokenWithTimer(timeBudget))\n+    canceled → no, 'Operation canceled'; timed out → timedOut\n+  postRename: nesRename(…, budget Number.MAX_VALUE)\n+  finally snapshot.dispose()"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameValidator.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "nesRenameValidator.ts",
+      "status": "added",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "validateNesRename: rejects renames of library symbols and checks declarations before NES offers a rename.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameValidator.ts",
+      "language": "ts",
+      "lines": {
+        "added": 229,
+        "removed": 0
+      },
+      "pseudocode": "+validateNesRename(result, project, node, oldName, newName)\n+  no leaf symbol → no\n+  declared in a library file → no\n+  one variable declaration, same name in scope → no\n+  several declarations\n+    function → DeclarationChecker\n+    not a method, or no parent → no\n+    method of class | interface | literal → DeclarationChecker\n+  newName in parent members | exports | super types → no\n+  resolveName(newName) at a declaration, same block → no\n+  else yes\n+DeclarationChecker: two bodies or identical signatures → no"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nullContextProvider.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "nullContextProvider.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "NullContextProvider that provides nothing; nothing in the PR instantiates it.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nullContextProvider.ts",
+      "language": "ts",
+      "lines": {
+        "added": 13,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/sourceFileContextProvider.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "sourceFileContextProvider.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "SourceFileContextProvider: globals, imports, locals and neighbour-file types at file scope.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/sourceFileContextProvider.ts",
+      "language": "ts",
+      "lines": {
+        "added": 79,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/nesRename.spec.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "test-file",
+      "label": "nesRename.spec.ts",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Runs TS 7 prepareNesRename / nesRename against the server plugin's nes fixtures. The 'rejects renames of default library symbols' test body is commented out, so it always passes.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/nesRename.spec.ts",
+      "language": "ts",
+      "lines": {
+        "added": 160,
+        "removed": 0
+      },
+      "pseudocode": "+suite.skip 'TypeScript 7 NES rename engine'\n+  test 'matches prepare rename fixture expectations'\n+    //// { title, oldName, newName, expected } annotations\n+  test 'prepares and computes edits on the old state'\n+    bar → bar2: canRename yes, onOldState, two edits\n+  test 'rejects renames of default library symbols' { }"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/simple.spec.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "test-file",
+      "label": "simple.spec.ts",
+      "status": "added",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Runs the TS 7 computeContext against the server plugin's context fixtures: compiler options, signatures, inherited types, expressions and class/method blueprints.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/simple.spec.ts",
+      "language": "ts",
+      "lines": {
+        "added": 166,
+        "removed": 0
+      },
+      "pseudocode": "+suite 'TypeScript 7 context engine'\n+  compute(project, file, line, character)\n+    new API({ cwd }), updateSnapshot({ openProjects })\n+    TestComputeContextSession: enableBlueprintSearch() = true\n+  test compiler option traits; function signature types\n+  test inherited and property types; expression types\n+  test class, method and constructor blueprints\n+  test.skip 'computes imported and local types'"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+      "parent": "mod:copilot/ts7-host",
+      "level": 2,
+      "kind": "file",
+      "label": "ts7Api.ts",
+      "status": "added",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "TypeScript7Api: ref-counted handles over one TypeScript7Connection that activates the TS 7 extension, opens a pipe and reconnects when the server re-initialises.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+      "language": "ts",
+      "lines": {
+        "added": 164,
+        "removed": 0
+      },
+      "pseudocode": "+class TypeScript7Api\n+  static connection ??= new TypeScript7Connection(); refCount++\n+  dispose: --refCount === 0 → connection.dispose()\n+class TypeScript7Connection\n+  getApi: api ?? apiPromise ?? createApi()\n+  createApi: getVersion7Extension().activate()\n+    up to maxConnectAttempts = 3:\n+      pipe = initializeAPIConnection()\n+      api = API.fromLSPConnection({ pipe })\n+      generation changed meanwhile → close(api), retry\n+  onLanguageServerInitialized → generation++, close api\n+    had an api → onDidReconnect.fire()"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+      "parent": "mod:copilot/ts7-host",
+      "level": 2,
+      "kind": "file",
+      "label": "ts7/tsContextService.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "TS7LanguageContextService: same cache/timeout flow as TS 6, but computeContext snapshots the project over the native API and runs the ported engine in the extension host.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 436,
+        "removed": 0
+      },
+      "pseudocode": "+class TS7LanguageContextService\n+  isActivated: typescript(react) && getApi() !== undefined\n+  computeContext → ok | cancelled | unavailable | failed\n+    api.clearSourceFileCache()\n+    snapshot = updateSnapshot({ openFiles: [uri] })\n+    getDefaultProjectForFile(uri).program.getSourceFile(uri)\n+    sourceFile.text !== document.getText() → cancelled\n+    token = CancellationTokenWithTimer(cachePopulationTimeout)\n+    ContextResult((tokenBudget ?? 7 * 1024) * 4, 8 * 1024 * 4)\n+    computeServerContext; out of budget or time → partial\n+  getContext: cached items, race the inflight request ≤ 20 ms\n+  reconnect: cancel inflight, runnableResultManager.clear()"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/types.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "ts7/types.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Engine types: ProgramContext, SnippetProvider, CodeCacheItem and RecoverableError.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/types.ts",
+      "language": "ts",
+      "lines": {
+        "added": 68,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts",
+      "parent": "mod:copilot/ts7-engine",
+      "level": 2,
+      "kind": "file",
+      "label": "typescripts.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Native-API helpers: token lookup, CancellationTokenWithTimer, Symbols (super/sub types, library checks) and stable syntax-kind paths.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts",
+      "language": "ts",
+      "lines": {
+        "added": 488,
+        "removed": 0
+      },
+      "pseudocode": "+class CancellationTokenWithTimer(token, startTime, budget)\n+  timed out after startTime + budget, never while debugging\n+  throwIfCancellationRequested → OperationCanceledException\n+getRelevantTokens(sourceFile, position)\n+  → { token, touching?, previous? }\n+class Symbols(project, token) over project.checker\n+  isSourceFileFromLibrary: default or external library\n+  getLeafSymbol, getDirectSuperSymbols, getAllSuperTypes\n+  getDeclarations, cached per symbol id\n+StableSyntaxKinds.getPath(node) → number[]"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+      "parent": "mod:copilot/ts-context",
+      "level": 2,
+      "kind": "file",
+      "label": "tsContextService.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "New shared base: RunnableResultManager cache, NeighborFileModel, CharacterBudget, AbstractTSLanguageContextService (settings, events, budgets) and NullTSLanguageContextService.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 795,
+        "removed": 0
+      },
+      "pseudocode": " currentTokenBudget = 8 * 1024\n RunnableResultManager, NeighborFileModel, CharacterBudget\n+interface TSLanguageContextService: ILanguageContextService\n+abstract class AbstractTSLanguageContextService\n+  telemetrySender, neighborFileModel, runnableResultManager\n+  usageMode, cachePopulationTimeout ?? 500, includeDocs\n+  getCharacterBudget: (tokenBudget ?? currentTokenBudget) * 4\n+  abstract isActivated, populateCache, getContext\n+class NullTSLanguageContextService\n+  isActivated → false; getContext → no items"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+      "parent": "mod:copilot/ts-context",
+      "level": 2,
+      "kind": "file",
+      "label": "tsService.ts",
+      "status": "added",
+      "concepts": [
+        "infra",
+        "ts-context"
+      ],
+      "summary": "New TypeScript namespace: runsVersion7 reads js/ts.experimental.useTsgo (falling back to typescript.experimental.useTsgo), isVersion7SupportEnabled reads the new setting, getVersion7Extension finds the TS 7 extension.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 57,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts",
+      "parent": "mod:copilot/tsc6",
+      "level": 2,
+      "kind": "file",
+      "label": "tsc6/nesRenameService.ts",
+      "status": "added",
+      "concepts": [
+        "nes-rename",
+        "communication"
+      ],
+      "summary": "TS6NesRenameService: the previous NES rename client, sending _.copilot.prepareNesRename / _.copilot.postNesRename to the tsserver plugin.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 125,
+        "removed": 0
+      },
+      "pseudocode": "+class TS6NesRenameService implements NesRenameService\n   isActivatedPromise ??= activate TS ext, '_.copilot.ping'\n   prepare: args(line + 1, offset + 1, startTime, timeBudget)\n     → '_.copilot.prepareNesRename' → body | error body\n   postRename: '_.copilot.postNesRename' → body.groups | []"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts",
+      "parent": "mod:copilot/tsc6",
+      "level": 2,
+      "kind": "file",
+      "label": "tsc6/tsContextService.ts",
+      "status": "added",
+      "concepts": [
+        "ts-context",
+        "communication"
+      ],
+      "summary": "TS6LanguageContextService: the previous implementation, now extending the shared base; it still sends _.copilot.ping and _.copilot.context through typescript.tsserverRequest.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 449,
+        "removed": 0
+      },
+      "pseudocode": "+class TS6LanguageContextService\n+    extends AbstractTSLanguageContextService\n   isActivated: once, activate TS extension, '_.copilot.ping'\n   populateCache: one inflight '_.copilot.context' request\n   getContext: cached runnables within getCharacterBudget()\n   getContext: race the inflight request ≤ 20 ms\n+  dispose: inflightCachePopulationRequest.cancel()\n-  console.error('Error populating cache:', message, stack)\n+  logService.error('Error populating cache:', message)"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/types.ts",
+      "parent": "mod:copilot/ts-context",
+      "level": 2,
+      "kind": "file",
+      "label": "types.ts",
+      "status": "modified",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Moves ContextItemUsageMode, CacheState and ErrorLocation/ErrorPart-style shared types here so both engines share them.",
+      "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/types.ts",
+      "language": "ts",
+      "lines": {
+        "added": 44,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/platform/configuration/common/configurationService.ts",
+      "parent": "mod:copilot/platform",
+      "level": 2,
+      "kind": "file",
+      "label": "configurationService.ts",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Adds ConfigKey.TypeScript7LanguageContext as a simple (non-experiment) setting, default false.",
+      "path": "extensions/copilot/src/platform/configuration/common/configurationService.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/copilot/src/platform/languageContextProvider/common/languageContextProviderService.ts",
+      "parent": "mod:copilot/platform",
+      "level": 2,
+      "kind": "file",
+      "label": "Context provider registry",
+      "status": "unchanged",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Registry that completions and NES query for context providers; the TypeScript provider registers here.",
+      "path": "extensions/copilot/src/platform/languageContextProvider/common/languageContextProviderService.ts",
+      "language": "ts"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/extension/vscode-node/services.ts",
+      "parent": "mod:copilot/wiring",
+      "level": 2,
+      "kind": "file",
+      "label": "services.ts",
+      "status": "unchanged",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Binds ILanguageContextService to LanguageContextServiceImpl.",
+      "path": "extensions/copilot/src/extension/extension/vscode-node/services.ts",
+      "language": "ts"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/extension/vscode-node/contributions.ts",
+      "parent": "mod:copilot/wiring",
+      "level": 2,
+      "kind": "file",
+      "label": "contributions.ts",
+      "status": "unchanged",
+      "concepts": [
+        "ts-context",
+        "nes-rename"
+      ],
+      "summary": "Instantiates InlineCompletionContribution and NesRenameContribution.",
+      "path": "extensions/copilot/src/extension/extension/vscode-node/contributions.ts",
+      "language": "ts"
+    },
+    {
+      "id": "file:extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+      "parent": "svc:ts6-plugin",
+      "level": 2,
+      "kind": "file",
+      "label": "serverPlugin create.ts",
+      "status": "unchanged",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "Registers the _.copilot.ping / context / prepareNesRename / postNesRename tsserver handlers the TS 6 path calls.",
+      "path": "extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+      "language": "ts"
+    },
+    {
+      "id": "sym:extensions/copilot/package.json#typescript7.enabled",
+      "parent": "file:extensions/copilot/package.json",
+      "level": 3,
+      "kind": "constant",
+      "label": "typescript7.enabled",
+      "status": "added",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "The new setting: off by default, resource-scoped, tagged experimental.",
+      "code": "+          \"github.copilot.chat.languageContext.typescript7.enabled\": {\n+            \"type\": \"boolean\",\n+            \"default\": false,\n+            \"scope\": \"resource\",\n+            \"tags\": [\n+              \"experimental\"\n+            ],\n+            \"markdownDescription\": \"%github.copilot.chat.languageContext.typescript7.enabled%\",\n+            \"agentsWindow\": {\n+              \"default\": false\n+            }\n+          },          \"github.copilot.chat.languageContext.typescript.items\": {"
+    },
+    {
+      "id": "sym:extensions/copilot/src/platform/configuration/common/configurationService.ts#TypeScript7LanguageContext",
+      "parent": "file:extensions/copilot/src/platform/configuration/common/configurationService.ts",
+      "level": 3,
+      "kind": "constant",
+      "label": "TypeScript7LanguageContext",
+      "status": "added",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "ConfigKey for the new setting, read with getConfig (not experiment-based)."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "LanguageContextServiceImpl",
+      "status": "modified",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "The ILanguageContextService facade: picks TS6LanguageContextService, TS7LanguageContextService or NullTSLanguageContextService and swaps it when useTsgo or the TS 7 setting changes.",
+      "code": "+\t\tconst runsTS7 = TypeScript.runsVersion7();\n+\t\tconst enableTS7 = TypeScript.isVersion7SupportEnabled(this.configurationService);\n+\t\tthis.tsLanguageContextService = runsTS7\n+\t\t\t? enableTS7\n+\t\t\t\t? new TS7LanguageContextService(this.telemetryService, this.configurationService, this.experimentationService, this.logService)\n+\t\t\t\t: new NullTSLanguageContextService()\n+\t\t\t: new TS6LanguageContextService(this.telemetryService, this.configurationService, this.experimentationService, this.logService);\n+\t\tthis.bindEvents();\n+\t\tthis.disposables.add(this.configurationService.onDidChangeConfiguration((e) => {\n+\t\t\tif (TypeScript.affectsVersion(e) || e.affectsConfiguration(ConfigKey.TypeScript7LanguageContext.fullyQualifiedId)) {\n+\t\t\t\tthis.updateTSLanguageContextService();\n+\t\t\t}\n+\t\t}));"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "InlineCompletionContribution",
+      "status": "modified",
+      "concepts": [
+        "ts-context",
+        "observability"
+      ],
+      "summary": "Registers the TypeScript context provider; now looks up the TS 7 extension when useTsgo is on, and re-checks registration when the TS 7 setting changes.",
+      "code": "+\t\tconst useTypeScript7 = TypeScript.runsVersion7();\n+\t\tconst typeScriptExtension = useTypeScript7\n+\t\t\t? TypeScript.getVersion7Extension()\n+\t\t\t: vscode.extensions.getExtension('vscode.typescript-language-features');\n \t\tif (typeScriptExtension === undefined) {\n-\t\t\tthis.telemetrySender.sendActivationFailedTelemetry(ErrorLocation.Client, ErrorPart.TypescriptPlugin, 'TypeScript extension not found', undefined);\n+\t\t\tthis.telemetrySender.sendActivationFailedTelemetry(ErrorLocation.Client, ErrorPart.TypescriptPlugin, 'TypeScript extension not found', useTypeScript7 ? 'ts6' : 'ts7');\n \t\t\tthis.logService.error('TypeScript extension not found');\n \t\t\treturn false;"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts#NesRenameContribution",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "NesRenameContribution",
+      "status": "modified",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "Keeps the NES rename commands; creates and swaps a TS 6, TS 7 or null NesRenameService on the same settings.",
+      "code": "+\tprivate createNesRenameService(): NesRenameService {\n+\t\tif (!TypeScript.runsVersion7()) {\n+\t\t\treturn new TS6NesRenameService(this.logService);\n+\t\t}\n+\t\treturn TypeScript.isVersion7SupportEnabled(this.configurationService)\n+\t\t\t? new TS7NesRenameService(this.logService)\n+\t\t\t: new NullNesRenameService();\n \t}\n "
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts#TelemetrySender",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "TelemetrySender",
+      "status": "added",
+      "concepts": [
+        "observability"
+      ],
+      "summary": "Telemetry for requests, cache population, activation and provider registration, now its own file."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts#sendActivationFailedTelemetry",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "sendActivationFailedTelemetry",
+      "status": "added",
+      "concepts": [
+        "observability"
+      ],
+      "summary": "Activation-failure event; the PR adds a version argument after stack.",
+      "code": "+\tpublic sendActivationFailedTelemetry(location: ErrorLocation, part: ErrorPart, message: string, stack?: string | undefined, version?: string | undefined): void {\n+\t\t/* __GDPR__\n+\t\t\t\"typescript-context-plugin.activation.failed\" : {\n+\t\t\t\t\"owner\": \"dirkb\",\n+\t\t\t\t\"comment\": \"Telemetry for TypeScript server plugin\",\n+\t\t\t\t\"location\": { \"classification\": \"SystemMetaData\", \"purpose\": \"FeatureInsight\", \"comment\": \"The location of the failure\" },\n+\t\t\t\t\"part\": { \"classification\": \"SystemMetaData\", \"purpose\": \"FeatureInsight\", \"comment\": \"The part that errored\" },\n+\t\t\t\t\"message\": { \"classification\": \"CallstackOrException\", \"purpose\": \"PerformanceAndHealth\", \"comment\": \"The failure message\" },\n+\t\t\t\t\"stack\": { \"classification\": \"CallstackOrException\", \"purpose\": \"PerformanceAndHealth\", \"comment\": \"The failure stack\" },\n+\t\t\t\t\"version\": { \"classification\": \"SystemMetaData\", \"purpose\": \"FeatureInsight\", \"comment\": \"The version\" }\n+\t\t\t}\n+\t\t*/\n+\t\tthis.telemetryService.sendMSFTTelemetryEvent(\n+\t\t\t'typescript-context-plugin.activation.failed',\n+\t\t\t{\n+\t\t\t\tlocation: location,\n+\t\t\t\tpart: part,"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#AbstractTSLanguageContextService",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "AbstractTSLanguageContextService",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Base for both engines: reads usage mode, cache timeout and include-documentation settings, owns the result cache, neighbour files, telemetry and events.",
+      "code": "+export abstract class AbstractTSLanguageContextService implements TSLanguageContextService {\n+\n+\tprivate static readonly defaultCachePopulationBudget: number = 500;\n+\n+\tprotected readonly disposables: DisposableStore;\n+\tprotected readonly telemetrySender: TelemetrySender;\n+\tprotected readonly neighborFileModel: NeighborFileModel;\n+\tprotected readonly runnableResultManager: RunnableResultManager;\n+\tprotected readonly logService: ILogService;\n+\tprotected readonly configurationService: IConfigurationService;\n+\tprotected readonly experimentationService: IExperimentationService;\n+\n+\tprotected usageMode: ContextItemUsageMode;"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#NullTSLanguageContextService",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "NullTSLanguageContextService",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Used when useTsgo is on but TS 7 context is disabled: never activated, returns no context.",
+      "code": "+export class NullTSLanguageContextService implements TSLanguageContextService {\n+\n+\tprivate readonly disposables: DisposableStore;\n+\n+\tpublic readonly onCachePopulated: vscode.Event<OnCachePopulatedEvent>;\n+\tpublic readonly onContextComputed: vscode.Event<OnContextComputedEvent>;\n+\tpublic readonly onContextComputedOnTimeout: vscode.Event<OnContextComputedOnTimeoutEvent>;\n+\n+\tconstructor() {\n+\t\tthis.disposables = new DisposableStore();\n+\t\tthis.onCachePopulated = this.disposables.add(new vscode.EventEmitter<OnCachePopulatedEvent>()).event;\n+\t\tthis.onContextComputed = this.disposables.add(new vscode.EventEmitter<OnContextComputedEvent>()).event;\n+\t\tthis.onContextComputedOnTimeout = this.disposables.add(new vscode.EventEmitter<OnContextComputedOnTimeoutEvent>()).event;\n+\t}\n+"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#RunnableResultManager",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "RunnableResultManager",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Client-side cache of runnable results with range tracking across edits (moved from languageContextService.ts)."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#runsVersion7",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "runsVersion7",
+      "status": "added",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "True when js/ts.experimental.useTsgo is set (or, if unset, typescript.experimental.useTsgo).",
+      "code": "+\texport function runsVersion7(): boolean {\n+\t\t// Mirrors `readUnifiedConfig` in the TypeScript extension: the unified setting wins whenever the user set it,\n+\t\t// otherwise the deprecated `typescript.experimental.useTsgo` still applies.\n+\t\tconst unified = vscode.workspace.getConfiguration(unifiedSection);\n+\t\tif (hasUserValue(unified.inspect<boolean>(useTsgoKey))) {\n+\t\t\treturn unified.get<boolean>(useTsgoKey, false) === true;\n+\t\t}\n+\t\treturn vscode.workspace.getConfiguration(legacySection).get<boolean>(useTsgoKey, false) === true;\n+\t}\n+"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#isVersion7SupportEnabled",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "isVersion7SupportEnabled",
+      "status": "added",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Reads ConfigKey.TypeScript7LanguageContext."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#getVersion7Extension",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "getVersion7Extension",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Returns the first installed TS 7 extension: typescriptteam.vscode-typescript, then typescriptteam.native-preview.",
+      "code": "+\texport function getVersion7Extension<T>(getExtension: (extensionId: string) => vscode.Extension<T> | undefined = extensionId => vscode.extensions.getExtension<T>(extensionId)): vscode.Extension<T> | undefined {\n+\t\tfor (const extensionId of version7ExtensionIds) {\n+\t\t\tconst extension = getExtension(extensionId);\n+\t\t\tif (extension !== undefined) {\n+\t\t\t\treturn extension;\n+\t\t\t}\n+\t\t}\n+\t\treturn undefined;\n+\t}"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts#TS6LanguageContextService",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "TS6LanguageContextService",
+      "status": "added",
+      "concepts": [
+        "ts-context",
+        "communication"
+      ],
+      "summary": "The tsserver-plugin client, moved from languageContextService.ts onto the shared base.",
+      "code": "+export class TS6LanguageContextService extends AbstractTSLanguageContextService {\n+\n+\tprivate static readonly defaultCachePopulationRaceTimeout: number = 20;\n+\tprivate static readonly ExecConfig: ExecConfig = { executionTarget: ExecutionTarget.Semantic };\n+"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts#TS6NesRenameService",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "TS6NesRenameService",
+      "status": "added",
+      "concepts": [
+        "nes-rename",
+        "communication"
+      ],
+      "summary": "The tsserver-plugin NES rename client, moved from nesRenameService.ts.",
+      "code": "+export class TS6NesRenameService implements vscode.Disposable {\n+\tprivate static readonly ExecConfig: ExecConfig = { executionTarget: ExecutionTarget.Semantic };\n+\n+\tprivate isActivatedPromise: Promise<boolean> | undefined;\n+\n+\tconstructor(private readonly logService: ILogService) { }\n+\n+\tpublic dispose(): void { }\n+\n+\tpublic async isActivated(documentOrLanguageId: vscode.TextDocument | string): Promise<boolean> {\n+\t\tconst languageId = typeof documentOrLanguageId === 'string' ? documentOrLanguageId : documentOrLanguageId.languageId;"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#TS7LanguageContextService",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "TS7LanguageContextService",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "TS 7 engine host: mirrors the TS 6 cache/race/timeout flow but computes context in-process.",
+      "code": "+export class TS7LanguageContextService extends AbstractTSLanguageContextService {\n+\tprivate static readonly defaultCachePopulationRaceTimeout: number = 20;\n+\n+\tprivate readonly nativeApi: TypeScript7Api;\n+\tprivate readonly isDebugging: boolean;\n+\tprivate pendingRequest: PendingRequestInfo | undefined;\n+\tprivate inflightCachePopulationRequest: InflightRequestInfo | undefined;\n+\tprivate onTimeoutData: OnTimeoutData | undefined;\n+\n+\tconstructor(\n+\t\ttelemetryService: ITelemetryService,\n+\t\tconfigurationService: IConfigurationService,\n+\t\texperimentationService: IExperimentationService,\n+\t\tlogService: ILogService\n+\t) {\n+\t\tsuper(telemetryService, logService, configurationService, experimentationService);\n+\t\tthis.isDebugging = inspector?.url() !== undefined;\n+\t\tthis.nativeApi = this.disposables.add(new TypeScript7Api(logService));\n+\t\tthis.disposables.add(this.nativeApi.onDidReconnect(() => this.reconnect()));\n+\t}"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#computeContext",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "computeContext",
+      "status": "added",
+      "concepts": [
+        "ts-context",
+        "communication"
+      ],
+      "summary": "Snapshots the open file over the native API, checks the server's text matches the editor, then runs the engine under a time/character budget; never rejects.",
+      "code": "+\t\t\tconst api = await this.getApi();\n+\t\t\tif (api === undefined) {\n+\t\t\t\treturn ComputeContextResult.unavailable;\n+\t\t\t}\n+\t\t\t// Workaround for https://github.com/microsoft/typescript-go/issues/4916\n+\t\t\tapi.clearSourceFileCache();\n+\t\t\tconst snapshot = await api.updateSnapshot({ openFiles: [ { uri: document.uri.toString() } ] });\n+\t\t\ttry {\n+\t\t\t\tif (token.isCancellationRequested) {\n+\t\t\t\t\treturn ComputeContextResult.cancelled;\n+\t\t\t\t}\n+\t\t\t\tconst project = await snapshot.getDefaultProjectForFile({ uri: document.uri.toString() });\n+\t\t\t\tif (project === undefined) {\n+\t\t\t\t\treturn ComputeContextResult.cancelled;\n+\t\t\t\t}\n+\t\t\t\tconst sourceFile = await project.program.getSourceFile({ uri: document.uri.toString() });\n+\t\t\t\tif (sourceFile === undefined || sourceFile.text !== document.getText()) {\n+\t\t\t\t\treturn ComputeContextResult.cancelled;\n+\t\t\t\t}\n+\t\t\t\tconst cancellationToken = new CancellationTokenWithTimer(token, startTime, timeBudget, this.isDebugging);"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Api",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "TypeScript7Api",
+      "status": "added",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "Ref-counted handle: all TS 7 services share one static connection, closed when the last handle is disposed.",
+      "code": "+export class TypeScript7Api implements vscode.Disposable {\n+\tprivate static connection: TypeScript7Connection | undefined;\n+\tprivate static refCount: number = 0;\n+\n+\tprivate readonly connection: TypeScript7Connection;\n+\tprivate disposed: boolean = false;\n+\n+\tpublic readonly onDidReconnect: vscode.Event<void>;\n+\n+\tconstructor(logService: ILogService) {\n+\t\tTypeScript7Api.connection ??= new TypeScript7Connection(logService);\n+\t\tTypeScript7Api.refCount++;\n+\t\tthis.connection = TypeScript7Api.connection;\n+\t\tthis.onDidReconnect = this.connection.onDidReconnect;\n+\t}"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Connection",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "TypeScript7Connection",
+      "status": "added",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "Activates the TS 7 extension, opens the pipe (up to 3 attempts while the server re-initialises), and fires onDidReconnect when an open connection goes stale.",
+      "code": "+\tprivate async createApi(): Promise<API<true> | undefined> {\n+\t\ttry {\n+\t\t\tconst extensionApi = await this.getExtensionApi();\n+\t\t\tif (extensionApi === undefined) {\n+\t\t\t\treturn undefined;\n+\t\t\t}\n+\t\t\tfor (let attempt = 0; attempt < TypeScript7Connection.maxConnectAttempts; attempt++) {\n+\t\t\t\tconst generation = this.generation;\n+\t\t\t\tconst pipe = await extensionApi.initializeAPIConnection();\n+\t\t\t\tconst api = await API.fromLSPConnection({ pipe });\n+\t\t\t\tif (this.disposed) {\n+\t\t\t\t\tthis.close(api);\n+\t\t\t\t\treturn undefined;\n+\t\t\t\t}\n+\t\t\t\tif (this.generation === generation) {\n+\t\t\t\t\tthis.api = api;\n+\t\t\t\t\treturn api;\n+\t\t\t\t}\n+\t\t\t\t// The language server (re)initialized while we were connecting, so this pipe is already stale.\n+\t\t\t\tthis.close(api);"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts#TS7NesRenameService",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "TS7NesRenameService",
+      "status": "added",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "TS 7 NES rename: prepare under the 300 ms budget the caller passes, postRename without a time limit.",
+      "code": "+\tpublic async prepare(document: vscode.TextDocument, position: vscode.Position, oldName: string, newName: string, lastSymbolRename: vscode.Range | undefined, startTime: number, timeBudget: number, token: vscode.CancellationToken): Promise<protocol.PrepareNesRenameResult> {\n+\t\tconst no: protocol.PrepareNesRenameResult.No = { canRename: protocol.RenameKind.no, timedOut: false };\n+\t\tconst api = await this.nativeApi.getApi();\n+\t\tif (api === undefined || token.isCancellationRequested) {\n+\t\t\treturn no;\n+\t\t}\n+\t\tapi.clearSourceFileCache();\n+\t\tconst snapshot = await api.updateSnapshot({ openFiles: [{ uri: document.uri.toString() }] });\n+\t\ttry {\n+\t\t\tconst state = await this.getProjectState(snapshot, document);\n+\t\t\tif (state === undefined) {\n+\t\t\t\treturn no;\n+\t\t\t}\n+\t\t\tconst cancellationToken = new CancellationTokenWithTimer(token, startTime, timeBudget, this.isDebugging);\n+\t\t\tconst result = new PrepareNesRenameResult();\n+\t\t\ttry {\n+\t\t\t\tconst offset = state.sourceFile.getPositionOfLineAndCharacter(position.line, position.character);\n+\t\t\t\tawait prepareNesRename(result, api, snapshot, state.project, state.sourceFile, offset, oldName, newName, toRange(lastSymbolRename), cancellationToken);\n+\t\t\t} catch (error) {\n+\t\t\t\tif (error instanceof OperationCanceledException) {"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "ContextProviders",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Walks from the cursor token up to the source file, creating a provider per matching AST kind, then runs primary, secondary and tertiary runnables.",
+      "code": "+\tprivate static readonly Factories = new Map<SyntaxKind, ContextProviderFactory>([\n+\t\t[SyntaxKind.SourceFile, (_node, tokenInfo, computeContext) => new SourceFileContextProvider(tokenInfo, computeContext)],\n+\t\t[SyntaxKind.FunctionDeclaration, (node, tokenInfo, computeContext) => isFunctionDeclaration(node) ? new FunctionContextProvider(node, tokenInfo, computeContext) : undefined],\n+\t\t[SyntaxKind.ArrowFunction, (node, tokenInfo, computeContext) => isArrowFunction(node) ? new FunctionContextProvider(node, tokenInfo, computeContext) : undefined],\n+\t\t[SyntaxKind.FunctionExpression, (node, tokenInfo, computeContext) => isFunctionExpression(node) ? new FunctionContextProvider(node, tokenInfo, computeContext) : undefined],\n+\t\t[SyntaxKind.GetAccessor, (node, tokenInfo, computeContext) => isGetAccessorDeclaration(node) ? new AccessorProvider(node, tokenInfo, computeContext) : undefined],\n+\t\t[SyntaxKind.SetAccessor, (node, tokenInfo, computeContext) => isSetAccessorDeclaration(node) ? new AccessorProvider(node, tokenInfo, computeContext) : undefined],\n+\t\t[SyntaxKind.ClassDeclaration, (node, tokenInfo) => isClassDeclaration(node) ? ClassContextProvider.create(node, tokenInfo) : undefined],\n+\t\t[SyntaxKind.Constructor, (node, tokenInfo, computeContext) => isConstructorDeclaration(node) ? new ConstructorContextProvider(node, tokenInfo, computeContext) : undefined],\n+\t\t[SyntaxKind.MethodDeclaration, (node, tokenInfo, computeContext) => isMethodDeclaration(node) ? new MethodContextProvider(node, tokenInfo, computeContext) : undefined],\n+\t\t[SyntaxKind.ModuleDeclaration, (node, tokenInfo, computeContext) => isModuleDeclaration(node) ? new ModuleContextProvider(node, tokenInfo, computeContext) : undefined],\n+\t]);"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#computeContext",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "computeContext",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Engine entry: finds the relevant tokens at the offset and executes ContextProviders.",
+      "code": "+export async function computeContext(result: ContextResult, session: ComputeContextSession, project: Project, document: SourceFile, position: number, token: CancellationTokenWithTimer): Promise<void> {\n+\tconst sourceFile = await project.program.getSourceFile(document.fileName);\n+\tif (sourceFile === undefined) {\n+\t\tresult.addErrorData(new RecoverableError('No source file found for document', RecoverableError.NoSourceFile));\n+\t\treturn;\n+\t}\n+\tconst tokenInfo = tss.getRelevantTokens(sourceFile, position);\n+\tawait new ContextProviders(tokenInfo).execute(result, session, project, token);\n+}"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#prepareNesRename",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "prepareNesRename",
+      "status": "added",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "Checks old/new names, validates the rename, and retries on the pre-edit text via runWithTemporaryFileUpdate when the symbol is gone.",
+      "code": "+export async function prepareNesRename<FromLSP extends boolean>(result: PrepareNesRenameResult, api: API<FromLSP>, snapshot: Snapshot, project: Project, document: SourceFile, position: number, oldName: string | undefined, newName: string | undefined, lastSymbolRename: protocol.Range | undefined, token: CancellationTokenWithTimer): Promise<void> {\n+\tif (typeof oldName !== 'string' || oldName.length === 0) {\n+\t\tresult.setCanRename(protocol.RenameKind.no, 'No old name provided');\n+\t\treturn;\n+\t}\n+\tif (typeof newName !== 'string' || newName.length === 0) {\n+\t\tresult.setCanRename(protocol.RenameKind.no, 'No new name provided');\n+\t\treturn;\n+\t}\n+\n+\tconst state = await doPrepareNesRename(result, project, document, position, oldName, newName, token);\n+\tif (state !== PrepareState.unavailable || lastSymbolRename === undefined) {\n+\t\treturn;\n+\t}\n+\n+\tconst [oldText, oldPosition] = getOldText(document, position, oldName, newName, lastSymbolRename);\n+\tawait runWithTemporaryFileUpdate<FromLSP>(api, snapshot, document.fileName, oldText, async updatedSnapshot => {\n+\t\tconst updatedProject = await getUpdatedProject(updatedSnapshot, project, document.fileName);\n+\t\tconst updatedSourceFile = await updatedProject?.program.getSourceFile(document.fileName);\n+\t\tif (updatedProject === undefined || updatedSourceFile === undefined) {"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#nesRename",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "nesRename",
+      "status": "added",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "Finds references on the pre-edit text and returns per-file rename edits, skipping the already-renamed occurrence and library files.",
+      "code": "+export async function nesRename<FromLSP extends boolean>(api: API<FromLSP>, snapshot: Snapshot, project: Project, document: SourceFile, position: number, oldName: string | undefined, newName: string | undefined, lastSymbolRename: protocol.Range | undefined, token: CancellationTokenWithTimer): Promise<protocol.RenameGroup[]> {\n+\tif (oldName === undefined || newName === undefined || lastSymbolRename === undefined) {\n+\t\treturn [];\n+\t}\n+\n+\tconst [oldText, oldPosition] = getOldText(document, position, oldName, newName, lastSymbolRename);\n+\tconst groups = new Map<string, protocol.RenameGroup>();\n+\tconst seen = new Set<string>();\n+\tawait runWithTemporaryFileUpdate<FromLSP>(api, snapshot, document.fileName, oldText, async updatedSnapshot => {\n+\t\tconst updatedProject = await getUpdatedProject(updatedSnapshot, project, document.fileName);\n+\t\tconst updatedSourceFile = await updatedProject?.program.getSourceFile(document.fileName);\n+\t\tif (updatedProject === undefined || updatedSourceFile === undefined) {\n+\t\t\treturn;\n+\t\t}\n+\t\tconst renameTarget = getRenameTarget(updatedSourceFile, oldPosition, oldName);\n+\t\tif (renameTarget.node.getText(updatedSourceFile) !== oldName) {\n+\t\t\treturn;"
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts#ContextResult",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "ContextResult",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Collects runnable results under mandatory/optional character budgets and serialises them as the ComputeContextResponse the TS 6 plugin also returns."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts#ContextRunnableCollector",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "ContextRunnableCollector",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Collects runnables into primary, secondary and tertiary tiers, reusing client-cached results."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts#CompilerOptionsRunnable",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "CompilerOptionsRunnable",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Always-primary runnable that reports compiler-option traits."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts#FunctionLikeContextProvider",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "FunctionLikeContextProvider",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Base provider for functions and class members: signature and local-type runnables."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts#ClassContextProvider",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "ClassContextProvider",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Class provider: super-class runnable and a blueprint built from similar classes."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts#MethodContextProvider",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "MethodContextProvider",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Method provider (siblings AccessorProvider and ConstructorContextProvider share ClassPropertyContextProvider)."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts#FunctionContextProvider",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "FunctionContextProvider",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Function-declaration, arrow-function and function-expression provider."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/moduleContextProvider.ts#ModuleContextProvider",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/moduleContextProvider.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "ModuleContextProvider",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Namespace/module provider."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/sourceFileContextProvider.ts#SourceFileContextProvider",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/sourceFileContextProvider.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "SourceFileContextProvider",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "File-scope provider: globals, imports, locals and neighbour files."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/code.ts#CodeSnippetBuilder",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/code.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "CodeSnippetBuilder",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Emits declaration snippets for context items."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameValidator.ts#validateNesRename",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameValidator.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "validateNesRename",
+      "status": "added",
+      "concepts": [
+        "nes-rename"
+      ],
+      "summary": "Rejects renames of library symbols and conflicting declarations."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts#CancellationTokenWithTimer",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "CancellationTokenWithTimer",
+      "status": "added",
+      "concepts": [
+        "ts-context"
+      ],
+      "summary": "Cancellation that also trips on the time budget (disabled while debugging)."
+    },
+    {
+      "id": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts#Symbols",
+      "parent": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts",
+      "level": 3,
+      "kind": "class",
+      "label": "Symbols",
+      "status": "added",
+      "concepts": [
+        "ts-context",
+        "nes-rename"
+      ],
+      "summary": "Symbol helpers over the native checker: super/sub types, leaf symbols and library-file checks."
+    }
+  ],
+  "edges": [
+    {
+      "from": "file:extensions/copilot/src/extension/extension/vscode-node/services.ts",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "kind": "imports",
+      "status": "unchanged",
+      "label": "ILanguageContextService",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/extension/vscode-node/services.ts",
+          "side": "head",
+          "line": 258,
+          "text": "builder.define(ILanguageContextService, new SyncDescriptor(LanguageContextServiceImpl));"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/copilot/src/extension/extension/vscode-node/contributions.ts",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+      "kind": "imports",
+      "status": "unchanged",
+      "label": "contribution",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/extension/vscode-node/contributions.ts",
+          "side": "head",
+          "line": 93,
+          "text": "asContributionFactory(InlineCompletionContribution),"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/copilot/src/extension/extension/vscode-node/contributions.ts",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts#NesRenameContribution",
+      "kind": "imports",
+      "status": "unchanged",
+      "label": "contribution",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/extension/vscode-node/contributions.ts",
+          "side": "head",
+          "line": 94,
+          "text": "asContributionFactory(NesRenameContribution),"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "isActivated / getContext",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 399,
+          "text": "if (! await languageContextService.isActivated('typescript')) {"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 437,
+          "text": "const items = languageContextService.getContext(document, position, context, token);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+      "to": "file:extensions/copilot/src/platform/languageContextProvider/common/languageContextProviderService.ts",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "registerContextProvider",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 508,
+          "text": "this.registrations.add(this.languageContextProviderService.registerContextProvider(provider, [ProviderTarget.Completions, ProviderTarget.NES]));"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/package.json#typescript7.enabled",
+      "to": "sym:extensions/copilot/src/platform/configuration/common/configurationService.ts#TypeScript7LanguageContext",
+      "kind": "configures",
+      "status": "added",
+      "label": "typescript7.enabled",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/package.json",
+          "side": "head",
+          "line": 3882,
+          "text": "\"github.copilot.chat.languageContext.typescript7.enabled\": {"
+        },
+        {
+          "path": "extensions/copilot/src/platform/configuration/common/configurationService.ts",
+          "side": "head",
+          "line": 1042,
+          "text": "export const TypeScript7LanguageContext = defineSetting<boolean>('chat.languageContext.typescript7.enabled', ConfigType.Simple, false);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/platform/configuration/common/configurationService.ts#TypeScript7LanguageContext",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#isVersion7SupportEnabled",
+      "kind": "configures",
+      "status": "added",
+      "label": "getConfig",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+          "side": "head",
+          "line": 34,
+          "text": "return configurationService.getConfig(ConfigKey.TypeScript7LanguageContext) ?? false;"
+        }
+      ]
+    },
+    {
+      "from": "ext:vscode-ts",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#runsVersion7",
+      "kind": "configures",
+      "status": "added",
+      "label": "experimental.useTsgo",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+          "side": "head",
+          "line": 13,
+          "text": "const useTsgoKey = 'experimental.useTsgo';"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts",
+          "side": "head",
+          "line": 26,
+          "text": "return vscode.workspace.getConfiguration(legacySection).get<boolean>(useTsgoKey, false) === true;"
+        }
+      ],
+      "inferred": "Mirrors the TS extension's own readUnifiedConfig precedence; stays correct only while that extension resolves useTsgo the same way."
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#runsVersion7",
+      "kind": "calls",
+      "status": "added",
+      "label": "runsVersion7",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 51,
+          "text": "const runsTS7 = TypeScript.runsVersion7();"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#isVersion7SupportEnabled",
+      "kind": "calls",
+      "status": "added",
+      "label": "isVersion7SupportEnabled",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 52,
+          "text": "const enableTS7 = TypeScript.isVersion7SupportEnabled(this.configurationService);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts#TS6LanguageContextService",
+      "kind": "calls",
+      "status": "added",
+      "label": "new (useTsgo off)",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 57,
+          "text": ": new TS6LanguageContextService(this.telemetryService, this.configurationService, this.experimentationService, this.logService);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#TS7LanguageContextService",
+      "kind": "calls",
+      "status": "added",
+      "label": "new (useTsgo + TS7 setting)",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 55,
+          "text": "? new TS7LanguageContextService(this.telemetryService, this.configurationService, this.experimentationService, this.logService)"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#NullTSLanguageContextService",
+      "kind": "calls",
+      "status": "added",
+      "label": "new (useTsgo, TS7 off)",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 56,
+          "text": ": new NullTSLanguageContextService()"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts#TS6LanguageContextService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#AbstractTSLanguageContextService",
+      "kind": "imports",
+      "status": "added",
+      "label": "extends",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts",
+          "side": "head",
+          "line": 130,
+          "text": "export class TS6LanguageContextService extends AbstractTSLanguageContextService {"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#TS7LanguageContextService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#AbstractTSLanguageContextService",
+      "kind": "imports",
+      "status": "added",
+      "label": "extends",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 117,
+          "text": "export class TS7LanguageContextService extends AbstractTSLanguageContextService {"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#AbstractTSLanguageContextService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts#TelemetrySender",
+      "kind": "calls",
+      "status": "added",
+      "label": "new TelemetrySender",
+      "concepts": [
+        "observability"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+          "side": "head",
+          "line": 689,
+          "text": "this.telemetrySender = new TelemetrySender(telemetryService, logService);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#AbstractTSLanguageContextService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#RunnableResultManager",
+      "kind": "calls",
+      "status": "added",
+      "label": "result cache",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+          "side": "head",
+          "line": 691,
+          "text": "this.runnableResultManager = this.disposables.add(new RunnableResultManager());"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#AbstractTSLanguageContextService",
+      "to": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/types.ts",
+      "kind": "imports",
+      "status": "added",
+      "label": "ContextItemUsageMode",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+          "side": "head",
+          "line": 737,
+          "text": "return ContextItemUsageMode.fromString(value);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#getVersion7Extension",
+      "kind": "calls",
+      "status": "added",
+      "label": "find TS 7 extension",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 520,
+          "text": "? TypeScript.getVersion7Extension()"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+      "to": "ext:vscode-ts",
+      "kind": "calls",
+      "status": "modified",
+      "label": "getExtension (TS 6)",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 521,
+          "text": ": vscode.extensions.getExtension('vscode.typescript-language-features');"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts#sendActivationFailedTelemetry",
+      "kind": "calls",
+      "status": "modified",
+      "label": "activation failed + version",
+      "concepts": [
+        "observability"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 523,
+          "text": "'TypeScript extension not found', useTypeScript7 ? 'ts6' : 'ts7');"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 532,
+          "text": "error.message, error.stack, useTypeScript7 ? 'ts6' : 'ts7');"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts#TS6LanguageContextService",
+      "to": "file:extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "_.copilot.context",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts",
+          "side": "head",
+          "line": 243,
+          "text": "vscode.commands.executeCommand('typescript.tsserverRequest', '_.copilot.context'"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+          "side": "head",
+          "line": 273,
+          "text": "info.session.addProtocolHandler('_.copilot.context', computeContextHandler);"
+        }
+      ],
+      "inferred": "Depends on the built-in TypeScript extension forwarding typescript.tsserverRequest to a tsserver that has the Copilot plugin loaded."
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts#TS6NesRenameService",
+      "to": "file:extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "_.copilot.prepareNesRename",
+      "concepts": [
+        "communication",
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts",
+          "side": "head",
+          "line": 89,
+          "text": "'_.copilot.prepareNesRename'"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+          "side": "head",
+          "line": 274,
+          "text": "info.session.addProtocolHandler('_.copilot.prepareNesRename', prepareNesRenameHandler);"
+        }
+      ],
+      "inferred": "Depends on the built-in TypeScript extension forwarding typescript.tsserverRequest to a tsserver that has the Copilot plugin loaded."
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#TS7LanguageContextService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Api",
+      "kind": "calls",
+      "status": "added",
+      "label": "new TypeScript7Api",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 134,
+          "text": "this.nativeApi = this.disposables.add(new TypeScript7Api(logService));"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts#TS7NesRenameService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Api",
+      "kind": "calls",
+      "status": "added",
+      "label": "new TypeScript7Api",
+      "concepts": [
+        "communication",
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts",
+          "side": "head",
+          "line": 30,
+          "text": "this.nativeApi = this.disposables.add(new TypeScript7Api(logService));"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Api",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Connection",
+      "kind": "calls",
+      "status": "added",
+      "label": "shared connection",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+          "side": "head",
+          "line": 27,
+          "text": "TypeScript7Api.connection ??= new TypeScript7Connection(logService);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Connection",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#getVersion7Extension",
+      "kind": "calls",
+      "status": "added",
+      "label": "getVersion7Extension",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+          "side": "head",
+          "line": 127,
+          "text": "const extension = TypeScript.getVersion7Extension<TypeScript7ExtensionApi>();"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Connection",
+      "to": "ext:ts7-extension",
+      "kind": "calls",
+      "status": "added",
+      "label": "initializeAPIConnection",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+          "side": "head",
+          "line": 103,
+          "text": "const pipe = await extensionApi.initializeAPIConnection();"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+          "side": "head",
+          "line": 137,
+          "text": "this.disposables.add(extensionApi.onLanguageServerInitialized(() => this.reconnect()));"
+        }
+      ],
+      "inferred": "Depends on the TS 7 extension's activate() API exposing initializeAPIConnection and onLanguageServerInitialized; the shape is a local interface, not a published type."
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Connection",
+      "to": "ext:tsgo",
+      "kind": "calls",
+      "status": "added",
+      "label": "API.fromLSPConnection",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+          "side": "head",
+          "line": 104,
+          "text": "const api = await API.fromLSPConnection({ pipe });"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#computeContext",
+      "to": "ext:tsgo",
+      "kind": "calls",
+      "status": "added",
+      "label": "updateSnapshot / getSourceFile",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 231,
+          "text": "const snapshot = await api.updateSnapshot({ openFiles: [ { uri: document.uri.toString() } ] });"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 236,
+          "text": "const project = await snapshot.getDefaultProjectForFile({ uri: document.uri.toString() });"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#computeContext",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#computeContext",
+      "kind": "calls",
+      "status": "added",
+      "label": "computeServerContext",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 256,
+          "text": "await computeServerContext(result, session, project, sourceFile, offset, cancellationToken);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#computeContext",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts#ContextResult",
+      "kind": "calls",
+      "status": "added",
+      "label": "new ContextResult",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 248,
+          "text": "const result = new ContextResult("
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#computeContext",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts#CancellationTokenWithTimer",
+      "kind": "calls",
+      "status": "added",
+      "label": "time budget",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 244,
+          "text": "const cancellationToken = new CancellationTokenWithTimer(token, startTime, timeBudget, this.isDebugging);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#computeContext",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "kind": "calls",
+      "status": "added",
+      "label": "execute",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 138,
+          "text": "await new ContextProviders(tokenInfo).execute(result, session, project, token);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#computeContext",
+      "to": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/types.ts",
+      "kind": "imports",
+      "status": "added",
+      "label": "RecoverableError",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 134,
+          "text": "result.addErrorData(new RecoverableError('No source file found for document', RecoverableError.NoSourceFile));"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts#ContextRunnableCollector",
+      "kind": "calls",
+      "status": "added",
+      "label": "collect runnables",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 98,
+          "text": "const result = new ContextRunnableCollector(context.clientSideRunnableResults);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts#CompilerOptionsRunnable",
+      "kind": "calls",
+      "status": "added",
+      "label": "always primary",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 99,
+          "text": "result.addPrimary(new CompilerOptionsRunnable(session, project, context, this.tokenInfo.token.getSourceFile()));"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/sourceFileContextProvider.ts#SourceFileContextProvider",
+      "kind": "calls",
+      "status": "added",
+      "label": "SourceFile",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 51,
+          "text": "[SyntaxKind.SourceFile, (_node, tokenInfo, computeContext) => new SourceFileContextProvider(tokenInfo, computeContext)],"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts#FunctionContextProvider",
+      "kind": "calls",
+      "status": "added",
+      "label": "functions / arrows",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 52,
+          "text": "[SyntaxKind.FunctionDeclaration, (node, tokenInfo, computeContext) => isFunctionDeclaration(node) ? new FunctionContextProvider("
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts#ClassContextProvider",
+      "kind": "calls",
+      "status": "added",
+      "label": "ClassDeclaration",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 57,
+          "text": "ClassContextProvider.create(node, tokenInfo)"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts#MethodContextProvider",
+      "kind": "calls",
+      "status": "added",
+      "label": "methods / ctors / accessors",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 59,
+          "text": "new MethodContextProvider(node, tokenInfo, computeContext)"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 58,
+          "text": "new ConstructorContextProvider(node, tokenInfo, computeContext)"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/moduleContextProvider.ts#ModuleContextProvider",
+      "kind": "calls",
+      "status": "added",
+      "label": "ModuleDeclaration",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 60,
+          "text": "new ModuleContextProvider(node, tokenInfo, computeContext)"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts#FunctionContextProvider",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts#FunctionLikeContextProvider",
+      "kind": "imports",
+      "status": "added",
+      "label": "extends",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts",
+          "side": "head",
+          "line": 13,
+          "text": "export class FunctionContextProvider extends FunctionLikeContextProvider {"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts#MethodContextProvider",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/baseContextProviders.ts#FunctionLikeContextProvider",
+      "kind": "imports",
+      "status": "added",
+      "label": "extends",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts",
+          "side": "head",
+          "line": 299,
+          "text": "extends FunctionLikeContextProvider {"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts#ClassContextProvider",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/code.ts#CodeSnippetBuilder",
+      "kind": "calls",
+      "status": "added",
+      "label": "blueprint snippets",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts",
+          "side": "head",
+          "line": 181,
+          "text": "const builder = new CodeSnippetBuilder(this.context, this.context.getSymbols(project), this.getActiveSourceFile());"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts#MethodContextProvider",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/code.ts#CodeSnippetBuilder",
+      "kind": "calls",
+      "status": "added",
+      "label": "method snippets",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts",
+          "side": "head",
+          "line": 285,
+          "text": "const builder = new CodeSnippetBuilder(this.context, this.context.getSymbols(project), this.declaration.getSourceFile());"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts#ContextResult",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/code.ts#CodeSnippetBuilder",
+      "kind": "calls",
+      "status": "added",
+      "label": "snippets",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts",
+          "side": "head",
+          "line": 517,
+          "text": "const builder = new CodeSnippetBuilder(this.context, this.symbols, this.getActiveSourceFile());"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nullContextProvider.ts",
+      "to": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/contextProvider.ts",
+      "kind": "imports",
+      "status": "added",
+      "label": "ContextProvider",
+      "concepts": [
+        "ts-context"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nullContextProvider.ts",
+          "side": "head",
+          "line": 7,
+          "text": "import { ContextProvider, type ComputeContextSession"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts#NesRenameContribution",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#runsVersion7",
+      "kind": "calls",
+      "status": "added",
+      "label": "runsVersion7",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts",
+          "side": "head",
+          "line": 250,
+          "text": "if (!TypeScript.runsVersion7()) {"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts#NesRenameContribution",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts#TS6NesRenameService",
+      "kind": "calls",
+      "status": "added",
+      "label": "new (useTsgo off)",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts",
+          "side": "head",
+          "line": 251,
+          "text": "return new TS6NesRenameService(this.logService);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts#NesRenameContribution",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts#TS7NesRenameService",
+      "kind": "calls",
+      "status": "added",
+      "label": "new (TS7 setting on)",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts",
+          "side": "head",
+          "line": 234,
+          "text": "? new TS7NesRenameService(this.logService)"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts#TS7NesRenameService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#prepareNesRename",
+      "kind": "calls",
+      "status": "added",
+      "label": "prepareNesRename",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts",
+          "side": "head",
+          "line": 60,
+          "text": "await prepareNesRename(result, api, snapshot, state.project, state.sourceFile, offset, oldName, newName, toRange(lastSymbolRename), cancellationToken);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts#TS7NesRenameService",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#nesRename",
+      "kind": "calls",
+      "status": "added",
+      "label": "nesRename",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts",
+          "side": "head",
+          "line": 90,
+          "text": "return await nesRename(api, snapshot, state.project, state.sourceFile, offset, oldName, newName, toRange(lastSymbolRename), cancellationToken);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#prepareNesRename",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameValidator.ts#validateNesRename",
+      "kind": "calls",
+      "status": "added",
+      "label": "validateNesRename",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 271,
+          "text": "await validateNesRename(result, project, renameTarget.node, oldName, newName, token);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#nesRename",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/typescripts.ts#Symbols",
+      "kind": "calls",
+      "status": "added",
+      "label": "library check",
+      "concepts": [
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 189,
+          "text": "const symbols = new Symbols(updatedProject, token);"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#nesRename",
+      "to": "ext:tsgo",
+      "kind": "calls",
+      "status": "added",
+      "label": "getReferencedSymbolsForNode",
+      "concepts": [
+        "communication",
+        "nes-rename"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 190,
+          "text": "const referencedSymbols = await updatedProject.checker.getReferencedSymbolsForNode(renameTarget.node, renameTarget.position);"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/test/tsService.spec.ts",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#getVersion7Extension",
+      "kind": "tests",
+      "status": "added",
+      "label": "extension lookup order",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/test/tsService.spec.ts",
+          "side": "head",
+          "line": 31,
+          "text": "const extension = TypeScript.getVersion7Extension(extensionId => {"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/simple.spec.ts",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#computeContext",
+      "kind": "tests",
+      "status": "added",
+      "label": "context fixtures",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/simple.spec.ts",
+          "side": "head",
+          "line": 115,
+          "text": "await computeContext(result, session, project, sourceFile, position, token);"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/simple.spec.ts",
+          "side": "head",
+          "line": 18,
+          "text": "const fixtures = path.join(__dirname, '../../../serverPlugin/fixtures/context');"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/nesRename.spec.ts",
+      "to": "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#prepareNesRename",
+      "kind": "tests",
+      "status": "added",
+      "label": "nes fixtures",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/nesRename.spec.ts",
+          "side": "head",
+          "line": 16,
+          "text": "import { nesRename, prepareNesRename } from '../api';"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/nesRename.spec.ts",
+          "side": "head",
+          "line": 20,
+          "text": "const fixtures = path.join(__dirname, '../../../serverPlugin/fixtures/nes');"
+        }
+      ]
+    }
+  ],
+  "highlights": [
+    {
+      "title": "Two settings choose TS 6, TS 7 or no context",
+      "description": "LanguageContextServiceImpl is now a facade. With the TS extension's useTsgo off it builds TS6LanguageContextService; with useTsgo on it builds TS7LanguageContextService only if the new github.copilot.chat.languageContext.typescript7.enabled setting is on, otherwise a null service. It rebuilds the service and re-binds events when either setting changes.",
+      "nodeIds": [
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#LanguageContextServiceImpl",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#runsVersion7",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#isVersion7SupportEnabled",
+        "sym:extensions/copilot/package.json#typescript7.enabled",
+        "sym:extensions/copilot/src/platform/configuration/common/configurationService.ts#TypeScript7LanguageContext"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 51,
+          "text": "const runsTS7 = TypeScript.runsVersion7();"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 56,
+          "text": ": new NullTSLanguageContextService()"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 60,
+          "text": "if (TypeScript.affectsVersion(e) || e.affectsConfiguration(ConfigKey.TypeScript7LanguageContext.fullyQualifiedId)) {"
+        }
+      ],
+      "inferred": "The provider is only registered when the experiment-based TypeScriptLanguageContext flag is also on, so TS 7 context needs useTsgo, the new setting and that experiment."
+    },
+    {
+      "title": "The 1,500-line service splits into a base and two engines",
+      "description": "The old implementation moves into tsc6/tsContextService.ts; its shared pieces (result cache, neighbour files, budgets, settings, events) move into AbstractTSLanguageContextService, and TelemetrySender gets its own file. Review this part as a move: compare the removed languageContextService.ts code with tsContextService.ts and tsc6/.",
+      "nodeIds": [
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#AbstractTSLanguageContextService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts#TS6LanguageContextService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#TS7LanguageContextService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts#NullTSLanguageContextService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts#TelemetrySender",
+        "file:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsContextService.ts",
+          "side": "head",
+          "line": 652,
+          "text": "export abstract class AbstractTSLanguageContextService implements TSLanguageContextService {"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts",
+          "side": "head",
+          "line": 130,
+          "text": "export class TS6LanguageContextService extends AbstractTSLanguageContextService {"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "base",
+          "line": 73,
+          "text": "class TelemetrySender {"
+        }
+      ]
+    },
+    {
+      "title": "TS 6 path still asks the tsserver plugin",
+      "description": "TS6LanguageContextService and TS6NesRenameService keep sending _.copilot.context, _.copilot.prepareNesRename and _.copilot.postNesRename through typescript.tsserverRequest to the unchanged server plugin.",
+      "nodeIds": [
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts#TS6LanguageContextService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts#TS6NesRenameService",
+        "file:extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+        "ext:vscode-ts"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/tsContextService.ts",
+          "side": "head",
+          "line": 243,
+          "text": "vscode.commands.executeCommand('typescript.tsserverRequest', '_.copilot.context'"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/serverPlugin/src/node/create.ts",
+          "side": "head",
+          "line": 273,
+          "text": "info.session.addProtocolHandler('_.copilot.context', computeContextHandler);"
+        }
+      ],
+      "inferred": "Depends on the built-in TypeScript extension forwarding typescript.tsserverRequest to a tsserver that has the Copilot plugin loaded."
+    },
+    {
+      "title": "TS 7 path computes context inside the extension",
+      "description": "TS 7 has no tsserver plugin, so TS7LanguageContextService asks the TS 7 extension for a pipe, opens it with @typescript/native's API.fromLSPConnection, snapshots the open file and runs the ported engine in the extension host. All TS 7 services share one ref-counted connection that resets when the server re-initialises; computeContext gives up when the server's text differs from the editor's.",
+      "nodeIds": [
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#TS7LanguageContextService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts#computeContext",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Api",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts#TypeScript7Connection",
+        "ext:ts7-extension",
+        "ext:tsgo"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+          "side": "head",
+          "line": 103,
+          "text": "const pipe = await extensionApi.initializeAPIConnection();"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/ts7Api.ts",
+          "side": "head",
+          "line": 104,
+          "text": "const api = await API.fromLSPConnection({ pipe });"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/tsContextService.ts",
+          "side": "head",
+          "line": 241,
+          "text": "if (sourceFile === undefined || sourceFile.text !== document.getText()) {"
+        }
+      ],
+      "inferred": "Relies on the TS 7 extension's unpublished activate() API (initializeAPIConnection, onLanguageServerInitialized) and on @typescript/native's unstable API surface."
+    },
+    {
+      "title": "New TS 7 providers walk the AST from the cursor",
+      "description": "ContextProviders climbs from the token at the cursor to the source file and creates a provider for each source file, function, accessor, class, constructor, method or module node it passes. A compiler-options runnable always runs first; the others run in primary, secondary and tertiary tiers under a time and character budget.",
+      "nodeIds": [
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#ContextProviders",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#computeContext",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/sourceFileContextProvider.ts#SourceFileContextProvider",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/functionContextProvider.ts#FunctionContextProvider",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/classContextProvider.ts#ClassContextProvider",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/methodContextProvider.ts#MethodContextProvider",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/moduleContextProvider.ts#ModuleContextProvider",
+        "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/simple.spec.ts"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 50,
+          "text": "private static readonly Factories = new Map<SyntaxKind, ContextProviderFactory>(["
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 76,
+          "text": "await this.executeRunnables(collector.getPrimaryRunnables(), result, token);"
+        }
+      ]
+    },
+    {
+      "title": "NES rename follows the same split",
+      "description": "NesRenameContribution keeps its commands and telemetry and delegates to a TS 6, TS 7 or null rename service. The TS 7 version validates the rename, and when the symbol is gone after the edit it retries on the pre-edit text through runWithTemporaryFileUpdate.",
+      "nodeIds": [
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts#NesRenameContribution",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameService.ts#TS7NesRenameService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsc6/nesRenameService.ts#TS6NesRenameService",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#prepareNesRename",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts#nesRename",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/nesRenameValidator.ts#validateNesRename",
+        "file:extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/test/nesRename.spec.ts"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/nesRenameService.ts",
+          "side": "head",
+          "line": 249,
+          "text": "private createNesRenameService(): NesRenameService {"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/ts7/api.ts",
+          "side": "head",
+          "line": 246,
+          "text": "if (typeof (api as unknown as ApiWithTemporaryFileUpdate).runWithTemporaryFileUpdate === 'function') {"
+        }
+      ],
+      "inferred": "If the installed @typescript/native API has no runWithTemporaryFileUpdate, the pre-edit retry silently does nothing and nesRename returns no edits."
+    },
+    {
+      "title": "Check: activation telemetry labels the version backwards",
+      "description": "isTypeScriptRunning now looks up the TS 7 extension when useTsgo is on, but tags failures with useTypeScript7 ? 'ts6' : 'ts7', which reports the wrong version. In the 'extension not found' call that label also lands in the stack argument, not version.",
+      "nodeIds": [
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts#InlineCompletionContribution",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts#sendActivationFailedTelemetry",
+        "sym:extensions/copilot/src/extension/typescriptContext/vscode-node/tsService.ts#getVersion7Extension"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/languageContextService.ts",
+          "side": "head",
+          "line": 523,
+          "text": "'TypeScript extension not found', useTypeScript7 ? 'ts6' : 'ts7');"
+        },
+        {
+          "path": "extensions/copilot/src/extension/typescriptContext/vscode-node/telemetrySender.ts",
+          "side": "head",
+          "line": 328,
+          "text": "public sendActivationFailedTelemetry(location: ErrorLocation, part: ErrorPart, message: string, stack?: string | undefined, version?: string | undefined): void {"
+        }
+      ]
+    }
+  ],
+  "patterns": [
+    {
+      "id": "license-header",
+      "label": "MIT license header",
+      "name": "Microsoft copyright / MIT license header on each new file",
+      "verdict": "mechanical",
+      "summary": "All 24 added files start with the standard four-line Microsoft copyright and MIT license comment.",
+      "match": [
+        {
+          "line": "^\\+(/\\*-{20,}| \\*  Copyright \\(c\\) Microsoft| \\*  Licensed under the MIT License| \\*-{20,}\\*/)"
+        }
+      ]
+    }
+  ]
+}

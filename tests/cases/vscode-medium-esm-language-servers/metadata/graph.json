@@ -1,0 +1,2634 @@
+{
+  "pr": {
+    "number": 309566,
+    "title": "use ESM for HTML/CSS/JSON language servers",
+    "url": "https://github.com/microsoft/vscode/pull/309566",
+    "author": "aeschli",
+    "state": "MERGED",
+    "isDraft": false,
+    "mergedAt": "2026-04-13T20:51:32Z",
+    "baseRef": "main",
+    "headSha": "e946b5377cd35a612ac4a91b3d9c7c1fd90dcc9e",
+    "baseSha": "985aca651aa016008988a952fb60935f46f92f95",
+    "additions": 203,
+    "deletions": 167,
+    "changedFiles": 64,
+    "summary": "Moves the CSS, HTML and JSON language servers from CommonJS to ES modules. Each server's package.json declares \"type\": \"module\", tsconfig compiles to esnext, the Node and browser esbuild builds emit ESM (with a createRequire banner for @vscode/l10n), and the language services move to @next prereleases. Most of the 64 files only add .js to relative imports or swap __dirname for import.meta.dirname. Review the build configs, the dependency bumps, and the two interop fixes in languageModes.ts and jsonServerMain.ts.",
+    "pseudocode": " build(server of css | html | json)\n+  \"type\": \"module\"\n-  tsc { module: 'Node16' }\n+  tsc { module: 'esnext' }\n-  esbuild run({ platform: 'node' | 'browser', format: 'cjs' })\n+  esbuild run({ platform: 'node' | 'browser', format: 'esm' })\n+    node banner: const require = createRequire(import.meta.url)\n-  npm install vscode-*-languageservice\n+  npm install vscode-*-languageservice@next\n-  import { getLanguageModes } from './modes/languageModes'\n+  import { getLanguageModes } from './modes/languageModes.js'\n-  path.resolve(__dirname, '../../test')\n+  path.resolve(import.meta.dirname, '../../test')\n fork(dist/node/*ServerMain, ipc) | new Worker(dist/browser/*ServerMain.js)"
+  },
+  "concepts": [
+    {
+      "id": "backend",
+      "label": "Language servers",
+      "description": "Server code of the CSS, HTML and JSON language servers, now compiled and bundled as ES modules with .js-suffixed relative imports.",
+      "pseudocode": "-import { formatError } from '../utils/runner'\n+import { formatError } from '../utils/runner.js'\n-export { ClientCapabilities, TokenType, HTMLDocument, … }\n+export type { HTMLDocument, HTMLFormatConfiguration, … }\n+export { ClientCapabilities, TokenType }\n-serverFolder = … __dirname …\n+serverFolder = … import.meta.dirname …"
+    },
+    {
+      "id": "communication",
+      "label": "Client ↔ server",
+      "description": "How the extension clients start each server: a forked Node process over IPC, or a Web Worker in the browser, both now loading ESM bundles.",
+      "pseudocode": " run: { module: '…/dist/node/*ServerMain', transport: ipc }\n-  bundle { format: 'cjs' }\n+  bundle { format: 'esm' }, package { \"type\": \"module\" }\n new Worker('…/dist/browser/*ServerMain.js')\n-  bundle { format: 'cjs' }\n+  bundle { format: 'esm' }\n html client compilerOptions\n-  module: 'Node16'\n+  module: 'nodenext', moduleResolution: 'nodenext'"
+    },
+    {
+      "id": "dependencies",
+      "label": "Dependencies",
+      "description": "Language-service packages moved to ESM prereleases (@next), plus CommonJS packages reached through ESM interop.",
+      "pseudocode": "-\"vscode-css-languageservice\": \"^6.3.10\"\n+\"vscode-css-languageservice\": \"^7.0.0-next.1\"\n-\"vscode-html-languageservice\": \"^5.6.2\"\n+\"vscode-html-languageservice\": \"^6.0.0-next.1\"\n-\"vscode-json-languageservice\": \"^5.7.2\"\n+\"vscode-json-languageservice\": \"^6.0.0-next.1\"\n-\"jsonc-parser\": \"^3.3.1\"\n+\"jsonc-parser\": \"^4.0.0-next.1\"\n-import { xhr, configure } from 'request-light'\n+import requestLight from 'request-light'\n+const { xhr, configure } = requestLight\n+@vscode/l10n: const require = createRequire(import.meta.url)"
+    },
+    {
+      "id": "infra",
+      "label": "Build & config",
+      "description": "esbuild configs, tsconfig module settings and server package.json files that switch the output to ESM.",
+      "pseudocode": " server package\n+  \"type\": \"module\"\n server compilerOptions\n-  module: 'Node16'\n+  module: 'esnext'\n run({ platform: 'node', outdir: 'server/dist/node' })\n-  format: 'cjs'\n+  format: 'esm', external: [..., 'fs']\n+  banner: { js: createRequire(import.meta.url) }\n run({ platform: 'browser', outdir: 'server/dist/browser' })\n-  format: 'cjs'\n+  format: 'esm'"
+    },
+    {
+      "id": "tests",
+      "label": "Tests",
+      "description": "Server unit tests and their mocha runners, moved from __dirname/require to import.meta.dirname and import.",
+      "pseudocode": "-const Mocha = require('mocha'), glob = require('glob')\n+import Mocha from 'mocha'; import glob from 'glob'\n-glob.sync(__dirname + …)\n+glob.sync(path.posix.join(import.meta.dirname, …))\n-import … from '../utils/documentContext'\n+import … from '../utils/documentContext.js'\n suite(…) fixtures\n-  path.resolve(__dirname, …)\n+  path.resolve(import.meta.dirname, …)"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "svc:css",
+      "parent": null,
+      "level": 0,
+      "kind": "service",
+      "label": "CSS language features",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "The CSS/LESS/SCSS extension; its language server now builds and runs as ESM.",
+      "pseudocode": "+package { \"type\": \"module\" }\n-vscode-css-languageservice ^6.3.10\n+vscode-css-languageservice ^7.0.0-next.1\n-tsc { module: 'Node16' }, esbuild { format: 'cjs' }\n+tsc { module: 'esnext' }, esbuild { format: 'esm' }\n-import { fetchDataProviders } from './customData'\n+import { fetchDataProviders } from './customData.js'\n-__dirname\n+import.meta.dirname"
+    },
+    {
+      "id": "svc:html",
+      "parent": null,
+      "level": 0,
+      "kind": "service",
+      "label": "HTML language features",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "The HTML extension; its language server (with embedded CSS/JS modes) now builds and runs as ESM.",
+      "pseudocode": "+package { \"type\": \"module\" }\n-vscode-{css,html}-languageservice ^6.3.10, ^5.6.2\n+vscode-{css,html}-languageservice ^7.0.0-next.1, ^6.0.0-next.1\n-tsc { module: 'Node16' }, esbuild { format: 'cjs' }\n+tsc { module: 'esnext' }, esbuild { format: 'esm' }\n-import { format } from './modes/formatting'\n+import { format } from './modes/formatting.js'\n-export { ClientCapabilities, TokenType, … }\n+export type { … }; export { ClientCapabilities, TokenType }\n-client.compilerOptions.module = 'Node16'\n+client.compilerOptions.module = 'nodenext'\n+client.compilerOptions.moduleResolution = 'nodenext'"
+    },
+    {
+      "id": "svc:json",
+      "parent": null,
+      "level": 0,
+      "kind": "service",
+      "label": "JSON language features",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "The JSON extension; its language server now builds and runs as ESM.",
+      "pseudocode": "+package { \"type\": \"module\" }\n-vscode-json-languageservice ^5.7.2\n+vscode-json-languageservice ^6.0.0-next.1\n-jsonc-parser ^3.3.1\n+jsonc-parser ^4.0.0-next.1\n-tsc { module: 'Node16' }, esbuild { format: 'cjs' }\n+tsc { module: 'esnext' }, esbuild { format: 'esm' }\n-import { xhr, … } from 'request-light'\n+import requestLight from 'request-light'\n-import { getLanguageModelCache } from './languageModelCache'\n+import { getLanguageModelCache } from './languageModelCache.js'"
+    },
+    {
+      "id": "repo:extensions",
+      "parent": null,
+      "level": 0,
+      "kind": "infra",
+      "label": "Shared extension build",
+      "status": "unchanged",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "esbuild-extension-common.mts, the shared run() helper every extension's esbuild script calls. Unchanged; it already accepted a format option."
+    },
+    {
+      "id": "ext:l10n",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "@vscode/l10n",
+      "status": "unchanged",
+      "concepts": [
+        "dependencies"
+      ],
+      "summary": "Localization package bundled into each server; per the PR's comment it is CommonJS and still calls require('fs')."
+    },
+    {
+      "id": "ext:css-ls",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "vscode-css-languageservice",
+      "status": "modified",
+      "concepts": [
+        "dependencies"
+      ],
+      "summary": "CSS language service package, bumped from ^6.3.10 to the ^7.0.0-next.1 prerelease in the CSS and HTML servers.",
+      "pseudocode": " vscode-css-languageserver, vscode-html-languageserver\n-  vscode-css-languageservice@6.3.10\n+  vscode-css-languageservice@7.0.0-next.1\n getCSSLanguageService({ clientCapabilities, … })\n getSCSSLanguageService(…), getLESSLanguageService(…)"
+    },
+    {
+      "id": "ext:html-ls",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "vscode-html-languageservice",
+      "status": "modified",
+      "concepts": [
+        "dependencies"
+      ],
+      "summary": "HTML language service package, bumped from ^5.6.2 to the ^6.0.0-next.1 prerelease.",
+      "pseudocode": " vscode-html-languageserver\n-  vscode-html-languageservice@5.6.2\n+  vscode-html-languageservice@6.0.0-next.1\n getHTMLLanguageService({ clientCapabilities, … })\n newHTMLDataProvider(id, { version: 1 })"
+    },
+    {
+      "id": "ext:json-ls",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "vscode-json-languageservice",
+      "status": "modified",
+      "concepts": [
+        "dependencies"
+      ],
+      "summary": "JSON language service package, bumped from ^5.7.2 to the ^6.0.0-next.1 prerelease (pulls jsonc-parser 4.0.0-next.1).",
+      "pseudocode": " vscode-json-languageserver\n-  vscode-json-languageservice@5.7.2\n+  vscode-json-languageservice@6.0.0-next.1\n-    \"jsonc-parser\": \"^3.3.1\"\n+    \"jsonc-parser\": \"4.0.0-next.1\"\n getLanguageService({ schemaRequestService, … })"
+    },
+    {
+      "id": "ext:request-light",
+      "parent": null,
+      "level": 0,
+      "kind": "external",
+      "label": "request-light",
+      "status": "unchanged",
+      "concepts": [
+        "dependencies"
+      ],
+      "summary": "HTTP helper the JSON server uses to fetch schemas; now reached via a default import because named ESM imports from it no longer work."
+    },
+    {
+      "id": "mod:repo-extensions/css-language-features",
+      "parent": "svc:css",
+      "level": 1,
+      "kind": "module",
+      "label": "CSS esbuild configs",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Node and browser esbuild scripts for the CSS extension; the server builds now emit ESM.",
+      "pseudocode": " run({ platform: 'node', entryPoints: { cssServerMain } })\n-  format: 'cjs', external: ['vscode']\n+  format: 'esm', external: ['vscode', 'typescript', 'fs']\n+  banner: { js: createRequire(import.meta.url) }\n run({ platform: 'browser', entryPoints: { cssServerMain } })\n-  format: 'cjs'\n+  format: 'esm'"
+    },
+    {
+      "id": "mod:css/server-pkg",
+      "parent": "svc:css",
+      "level": 1,
+      "kind": "module",
+      "label": "CSS server package",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "package.json, lockfile and tsconfig of the CSS server: type module, module esnext, and the @next language service.",
+      "pseudocode": " { \"name\": \"vscode-css-languageserver\",\n+  \"type\": \"module\",\n-  \"vscode-css-languageservice\": \"^6.3.10\",\n+  \"vscode-css-languageservice\": \"^7.0.0-next.1\",\n scripts[\"install-service-next\"]\n-  npm install vscode-css-languageservice\n+  npm install vscode-css-languageservice@next\n compilerOptions\n-  \"module\": \"Node16\"\n+  \"module\": \"esnext\""
+    },
+    {
+      "id": "mod:css/server-src",
+      "parent": "svc:css",
+      "level": 1,
+      "kind": "module",
+      "label": "CSS server source",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "CSS server code; only relative imports change, gaining a .js suffix.",
+      "pseudocode": "-import { startServer } from '../cssServer'\n+import { startServer } from '../cssServer.js'\n const connection = createConnection()\n startServer(connection, runtime)"
+    },
+    {
+      "id": "mod:css/server-tests",
+      "parent": "svc:css",
+      "level": 1,
+      "kind": "module",
+      "label": "CSS server tests",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "CSS server tests and mocha runner, moved off __dirname and require.",
+      "pseudocode": "-const glob = require('glob')\n+import glob from 'glob'\n+const testRoot = import.meta.dirname\n-import { getNodeFSRequestService } from '../node/nodeFs'\n+import { getNodeFSRequestService } from '../node/nodeFs.js'\n suite('Links'): getTestResource(path)\n-  resolve(__dirname, '…/linksTestFixtures', path)\n+  resolve(import.meta.dirname, '…/linksTestFixtures', path)"
+    },
+    {
+      "id": "mod:repo-extensions/html-language-features",
+      "parent": "svc:html",
+      "level": 1,
+      "kind": "module",
+      "label": "HTML esbuild configs",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Node and browser esbuild scripts for the HTML extension; the server builds now emit ESM.",
+      "pseudocode": " run({ platform: 'node', entryPoints: { htmlServerMain } })\n-  format: 'cjs', external: ['vscode', 'typescript']\n+  format: 'esm', external: ['vscode', 'typescript', 'fs']\n+  banner: { js: createRequire(import.meta.url) }\n run({ platform: 'browser', plugins: [javaScriptLibsPlugin()] })\n-  format: 'cjs'\n+  format: 'esm'"
+    },
+    {
+      "id": "mod:repo-extensions/html-language-features/client",
+      "parent": "svc:html",
+      "level": 1,
+      "kind": "module",
+      "label": "HTML client",
+      "status": "modified",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "The HTML extension client; only its tsconfig changes (module and moduleResolution nodenext).",
+      "pseudocode": " compilerOptions\n-  \"module\": \"Node16\"\n+  \"module\": \"nodenext\"\n+  \"moduleResolution\": \"nodenext\"\n serverMain = './server/{dist|out}/node/htmlServerMain'\n run: { module: serverModule, transport: TransportKind.ipc }\n new Worker('server/dist/browser/htmlServerMain.js')"
+    },
+    {
+      "id": "mod:html/server-pkg",
+      "parent": "svc:html",
+      "level": 1,
+      "kind": "module",
+      "label": "HTML server package",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "package.json, lockfile and tsconfig of the HTML server: type module, module esnext, and the @next CSS/HTML language services.",
+      "pseudocode": " { \"name\": \"vscode-html-languageserver\",\n+  \"type\": \"module\",\n-  \"vscode-css-languageservice\": \"^6.3.10\",\n+  \"vscode-css-languageservice\": \"^7.0.0-next.1\",\n-  \"vscode-html-languageservice\": \"^5.6.2\",\n+  \"vscode-html-languageservice\": \"^6.0.0-next.1\",\n scripts[\"install-service-next\"]\n-  npm install vscode-{css,html}-languageservice\n+  npm install vscode-{css,html}-languageservice@next\n compilerOptions\n-  \"module\": \"Node16\"\n+  \"module\": \"esnext\""
+    },
+    {
+      "id": "mod:repo-extensions/html-language-features/server",
+      "parent": "svc:html",
+      "level": 1,
+      "kind": "module",
+      "label": "HTML server source",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "HTML server entry points, request handling and utils; relative imports gain .js.",
+      "pseudocode": "-import { getFoldingRanges } from './modes/htmlFolding'\n+import { getFoldingRanges } from './modes/htmlFolding.js'\n connection.onInitialize(params)\n   getLanguageModes(…, workspace, params.capabilities, …)\n connection.onFoldingRanges(params)\n   getFoldingRanges(languageModes, document, …)"
+    },
+    {
+      "id": "mod:html/modes",
+      "parent": "svc:html",
+      "level": 1,
+      "kind": "module",
+      "label": "HTML language modes",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Embedded CSS/JavaScript/HTML modes; .js imports, ESM-safe re-exports and import.meta.dirname for TypeScript lib lookup.",
+      "pseudocode": "-export { ClientCapabilities, TokenType, LanguageService, … }\n+export type { DocumentContext, LanguageService, … }\n+export { ClientCapabilities, TokenType }\n getLanguageModes(…, clientCapabilities, requestService)\n-  clientCapabilities: ClientCapabilities\n+  clientCapabilities: HtmlClientCapabilities\n+const thisDir = import.meta.dirname\n-serverFolder = basename(__dirname) === 'dist' ? … : …\n+serverFolder = basename(thisDir) === 'dist' ? … : …\n loadLibrary(name) → join(serverFolder, '../../node_modules/…')\n-import { getCSSMode } from './cssMode'\n+import { getCSSMode } from './cssMode.js'"
+    },
+    {
+      "id": "mod:html/server-tests",
+      "parent": "svc:html",
+      "level": 1,
+      "kind": "module",
+      "label": "HTML server tests",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "HTML server tests and mocha runner, moved off __dirname and require.",
+      "pseudocode": "-const path = require('path')\n+import * as path from 'node:path'\n+const testRoot = import.meta.dirname\n-import { getNodeFileFS } from '../node/nodeFs'\n+import { getNodeFileFS } from '../node/nodeFs.js'\n suite('HTML Embedded Formatting')\n-  path.join(__dirname, '..', '..', 'src', 'test', …)\n+  path.join(import.meta.dirname, '..', '..', 'src', 'test', …)"
+    },
+    {
+      "id": "mod:repo-extensions/json-language-features",
+      "parent": "svc:json",
+      "level": 1,
+      "kind": "module",
+      "label": "JSON esbuild configs",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Node and browser esbuild scripts for the JSON extension; the server builds now emit ESM.",
+      "pseudocode": " run({ platform: 'node', entryPoints: { jsonServerMain } })\n-  format: 'cjs', external: ['vscode']\n+  format: 'esm', external: ['vscode', 'typescript', 'fs']\n+  banner: { js: createRequire(import.meta.url) }\n run({ platform: 'browser', entryPoints: { jsonServerMain } })\n-  format: 'cjs'\n+  format: 'esm'"
+    },
+    {
+      "id": "mod:json/server-pkg",
+      "parent": "svc:json",
+      "level": 1,
+      "kind": "module",
+      "label": "JSON server package",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "package.json, lockfile and tsconfig of the JSON server: type module, module esnext, the @next JSON language service and jsonc-parser.",
+      "pseudocode": " { \"name\": \"vscode-json-languageserver\",\n+  \"type\": \"module\",\n-  \"jsonc-parser\": \"^3.3.1\",\n+  \"jsonc-parser\": \"^4.0.0-next.1\",\n-  \"vscode-json-languageservice\": \"^5.7.2\",\n+  \"vscode-json-languageservice\": \"^6.0.0-next.1\",\n scripts[\"install-service-next\"]\n-  npm install vscode-json-languageservice\n+  npm install vscode-json-languageservice@next\n compilerOptions\n-  \"module\": \"Node16\"\n+  \"module\": \"esnext\""
+    },
+    {
+      "id": "mod:json/server-src",
+      "parent": "svc:json",
+      "level": 1,
+      "kind": "module",
+      "label": "JSON server source",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "JSON server code; .js imports plus a CommonJS-interop default import of request-light.",
+      "pseudocode": "-import { xhr, configure, … } from 'request-light'\n+import requestLight from 'request-light'\n+const { xhr, configure, … } = requestLight\n-import { runSafe, runSafeAsync } from './utils/runner'\n+import { runSafe, runSafeAsync } from './utils/runner.js'\n startServer(connection, { http, configureHttpRequests, … })"
+    },
+    {
+      "id": "file:extensions/css-language-features/esbuild.browser.mts",
+      "parent": "mod:repo-extensions/css-language-features",
+      "level": 2,
+      "kind": "config",
+      "label": "esbuild.browser.mts",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Browser (web worker) server build switches to format 'esm'.",
+      "path": "extensions/css-language-features/esbuild.browser.mts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/esbuild.mts",
+      "parent": "mod:repo-extensions/css-language-features",
+      "level": 2,
+      "kind": "config",
+      "label": "esbuild.mts",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Node server build switches to format 'esm', externalizes fs, and adds a createRequire banner for CommonJS code inside the bundle.",
+      "path": "extensions/css-language-features/esbuild.mts",
+      "lines": {
+        "added": 7,
+        "removed": 0
+      },
+      "pseudocode": " run({ platform: 'node', … }) → resolveOptions(config)\n-  format: config.format ?? 'cjs'\n+  format: 'esm'\n-  external: ['vscode']\n+  external: ['vscode', 'typescript', 'fs']\n+  banner.js =\n+    import { createRequire } from 'module';\n+    const require = createRequire(import.meta.url);"
+    },
+    {
+      "id": "file:extensions/css-language-features/server/package-lock.json",
+      "parent": "mod:css/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "package-lock.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Lockfile update for the vscode-css-languageservice prerelease.",
+      "path": "extensions/css-language-features/server/package-lock.json",
+      "language": "json",
+      "lines": {
+        "added": 4,
+        "removed": 4
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/package.json",
+      "parent": "mod:css/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "package.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Declares \"type\": \"module\" and moves vscode-css-languageservice to ^7.0.0-next.1.",
+      "path": "extensions/css-language-features/server/package.json",
+      "language": "json",
+      "lines": {
+        "added": 3,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/browser/cssServerMain.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "cssServerMain.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/css-language-features/server/src/browser/cssServerMain.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/cssServer.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "cssServer.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+6 −6)).",
+      "path": "extensions/css-language-features/server/src/cssServer.ts",
+      "language": "ts",
+      "lines": {
+        "added": 6,
+        "removed": 6
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/customData.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "customData.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/css-language-features/server/src/customData.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/node/cssServerMain.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "cssServerMain.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+3 −3)).",
+      "path": "extensions/css-language-features/server/src/node/cssServerMain.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/node/nodeFs.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "nodeFs.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/css-language-features/server/src/node/nodeFs.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/requests.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "requests.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/css-language-features/server/src/requests.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/test/completion.test.ts",
+      "parent": "mod:css/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "completion.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+13 −13)).",
+      "path": "extensions/css-language-features/server/src/test/completion.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 13,
+        "removed": 13
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/test/links.test.ts",
+      "parent": "mod:css/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "links.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+3 −3)).",
+      "path": "extensions/css-language-features/server/src/test/links.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/utils/documentContext.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "documentContext.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/css-language-features/server/src/utils/documentContext.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/utils/runner.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "runner.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/css-language-features/server/src/utils/runner.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/src/utils/validation.ts",
+      "parent": "mod:css/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "validation.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+2 −2)).",
+      "path": "extensions/css-language-features/server/src/utils/validation.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/css-language-features/server/test/index.js",
+      "parent": "mod:css/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "index.js",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Mocha runner rewritten from require/__dirname to import and import.meta.dirname; the glob pattern is built with path.posix.join.",
+      "path": "extensions/css-language-features/server/test/index.js",
+      "language": "js",
+      "lines": {
+        "added": 6,
+        "removed": 5
+      },
+      "pseudocode": "-const path = require('path'), Mocha = require('mocha'), …\n+import * as path from 'node:path'\n+import glob from 'glob'; import Mocha from 'mocha'\n+const testRoot = import.meta.dirname\n if (BUILD_ARTIFACTSTAGINGDIRECTORY || GITHUB_WORKSPACE)\n-  mochaFile = path.join(… || __dirname, 'test-results/…')\n+  mochaFile = path.join(… || testRoot, 'test-results/…')\n-glob.sync(__dirname + '/../out/test/**/*.test.js')\n+glob.sync(path.posix.join(testRoot,\n+  '../out/test/**/*.test.js'))\n   .forEach(file => mocha.addFile(file))\n mocha.run(failures => process.exit(failures ? -1 : 0))"
+    },
+    {
+      "id": "file:extensions/css-language-features/server/tsconfig.json",
+      "parent": "mod:css/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "tsconfig.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "TypeScript module setting changes from Node16 to esnext.",
+      "path": "extensions/css-language-features/server/tsconfig.json",
+      "language": "json",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/client/tsconfig.json",
+      "parent": "mod:repo-extensions/html-language-features/client",
+      "level": 2,
+      "kind": "config",
+      "label": "tsconfig.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Client switches module from Node16 to nodenext and sets moduleResolution nodenext.",
+      "path": "extensions/html-language-features/client/tsconfig.json",
+      "language": "json",
+      "lines": {
+        "added": 2,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/esbuild.browser.mts",
+      "parent": "mod:repo-extensions/html-language-features",
+      "level": 2,
+      "kind": "config",
+      "label": "esbuild.browser.mts",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Browser (web worker) server build switches to format 'esm'.",
+      "path": "extensions/html-language-features/esbuild.browser.mts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/esbuild.mts",
+      "parent": "mod:repo-extensions/html-language-features",
+      "level": 2,
+      "kind": "config",
+      "label": "esbuild.mts",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Node server build switches to format 'esm', adds fs to the externals, and adds a createRequire banner for CommonJS code inside the bundle.",
+      "path": "extensions/html-language-features/esbuild.mts",
+      "lines": {
+        "added": 7,
+        "removed": 1
+      },
+      "pseudocode": " run({ platform: 'node', … }) → resolveOptions(config)\n-  format: config.format ?? 'cjs'\n+  format: 'esm'\n-  external: ['vscode', 'typescript']\n+  external: ['vscode', 'typescript', 'fs']\n+  banner.js =\n+    import { createRequire } from 'module';\n+    const require = createRequire(import.meta.url);"
+    },
+    {
+      "id": "file:extensions/html-language-features/server/package-lock.json",
+      "parent": "mod:html/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "package-lock.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Lockfile update for the CSS and HTML language-service prereleases.",
+      "path": "extensions/html-language-features/server/package-lock.json",
+      "language": "json",
+      "lines": {
+        "added": 8,
+        "removed": 8
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/package.json",
+      "parent": "mod:html/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "package.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Declares \"type\": \"module\" and moves the CSS and HTML language services to their @next ESM prereleases.",
+      "path": "extensions/html-language-features/server/package.json",
+      "language": "json",
+      "lines": {
+        "added": 4,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/browser/htmlServerMain.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "htmlServerMain.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/browser/htmlServerMain.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/customData.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "customData.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Reorders the vscode-html-languageservice import and adds .js to relative imports.",
+      "path": "extensions/html-language-features/server/src/customData.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/htmlServer.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "htmlServer.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain .js; passes params.capabilities to getLanguageModes as before.",
+      "path": "extensions/html-language-features/server/src/htmlServer.ts",
+      "language": "ts",
+      "lines": {
+        "added": 12,
+        "removed": 12
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/cssMode.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "cssMode.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+3 −3)).",
+      "path": "extensions/html-language-features/server/src/modes/cssMode.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/embeddedSupport.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "embeddedSupport.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/modes/embeddedSupport.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/formatting.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "formatting.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+3 −3)).",
+      "path": "extensions/html-language-features/server/src/modes/formatting.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/htmlFolding.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "htmlFolding.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/modes/htmlFolding.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/htmlMode.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "htmlMode.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+2 −2)).",
+      "path": "extensions/html-language-features/server/src/modes/htmlMode.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/javascriptLibs.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "javascriptLibs.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Finds the server folder from import.meta.dirname instead of __dirname to locate TypeScript lib files and jquery.d.ts.",
+      "path": "extensions/html-language-features/server/src/modes/javascriptLibs.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/javascriptMode.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "javascriptMode.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+5 −5)).",
+      "path": "extensions/html-language-features/server/src/modes/javascriptMode.ts",
+      "language": "ts",
+      "lines": {
+        "added": 5,
+        "removed": 5
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/javascriptSemanticTokens.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "javascriptSemanticTokens.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/modes/javascriptSemanticTokens.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/languageModes.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "languageModes.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Splits the vscode-html-languageservice re-export into export type for types and a value export for ClientCapabilities and TokenType, which ESM needs; relative imports gain .js.",
+      "path": "extensions/html-language-features/server/src/modes/languageModes.ts",
+      "language": "ts",
+      "lines": {
+        "added": 11,
+        "removed": 9
+      },
+      "pseudocode": " import { getLanguageService as getHTMLLanguageService,\n+  ClientCapabilities as HtmlClientCapabilities, TokenType,\n … } from 'vscode-html-languageservice'\n-export { ClientCapabilities, DocumentContext, …, TokenType }\n+export type { DocumentContext, LanguageService,\n+  HTMLDocument, HTMLFormatConfiguration }\n+export { ClientCapabilities, TokenType }\n getLanguageModes(…, clientCapabilities: HtmlClientCapabilities)\n   getHTMLLanguageService({ clientCapabilities, … })\n   getCSSLanguageService({ clientCapabilities, … })\n-import { getJavaScriptMode } from './javascriptMode'\n+import { getJavaScriptMode } from './javascriptMode.js'"
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/selectionRanges.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "selectionRanges.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+2 −2)).",
+      "path": "extensions/html-language-features/server/src/modes/selectionRanges.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/modes/semanticTokens.ts",
+      "parent": "mod:html/modes",
+      "level": 2,
+      "kind": "file",
+      "label": "semanticTokens.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+2 −2)).",
+      "path": "extensions/html-language-features/server/src/modes/semanticTokens.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/node/htmlServerMain.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "htmlServerMain.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+3 −3)).",
+      "path": "extensions/html-language-features/server/src/node/htmlServerMain.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/node/nodeFs.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "nodeFs.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/node/nodeFs.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/requests.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "requests.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/requests.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/completions.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "completions.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+4 −4)).",
+      "path": "extensions/html-language-features/server/src/test/completions.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 4,
+        "removed": 4
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/documentContext.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "documentContext.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/test/documentContext.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/embedded.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "embedded.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+2 −2)).",
+      "path": "extensions/html-language-features/server/src/test/embedded.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/folding.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "folding.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+3 −3)).",
+      "path": "extensions/html-language-features/server/src/test/folding.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/formatting.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "formatting.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+5 −5)).",
+      "path": "extensions/html-language-features/server/src/test/formatting.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 5,
+        "removed": 5
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/rename.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "rename.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+2 −2)).",
+      "path": "extensions/html-language-features/server/src/test/rename.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/selectionRanges.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "selectionRanges.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+3 −3)).",
+      "path": "extensions/html-language-features/server/src/test/selectionRanges.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/semanticTokens.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "semanticTokens.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+3 −3)).",
+      "path": "extensions/html-language-features/server/src/test/semanticTokens.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/test/words.test.ts",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "words.test.ts",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Test fixtures resolved from import.meta.dirname instead of __dirname, and/or relative imports with .js (Modified (+2 −2)).",
+      "path": "extensions/html-language-features/server/src/test/words.test.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/utils/documentContext.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "documentContext.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/utils/documentContext.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/utils/positions.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "positions.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/utils/positions.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/utils/runner.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "runner.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/html-language-features/server/src/utils/runner.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/src/utils/validation.ts",
+      "parent": "mod:repo-extensions/html-language-features/server",
+      "level": 2,
+      "kind": "file",
+      "label": "validation.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+2 −2)).",
+      "path": "extensions/html-language-features/server/src/utils/validation.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/html-language-features/server/test/index.js",
+      "parent": "mod:html/server-tests",
+      "level": 2,
+      "kind": "test-file",
+      "label": "index.js",
+      "status": "modified",
+      "concepts": [
+        "tests"
+      ],
+      "summary": "Mocha runner rewritten from require/__dirname to import and import.meta.dirname; the glob pattern is built with path.posix.join.",
+      "path": "extensions/html-language-features/server/test/index.js",
+      "language": "js",
+      "lines": {
+        "added": 6,
+        "removed": 5
+      },
+      "pseudocode": "-const path = require('path'), Mocha = require('mocha'), …\n+import * as path from 'node:path'\n+import glob from 'glob'; import Mocha from 'mocha'\n+const testRoot = import.meta.dirname\n if (BUILD_ARTIFACTSTAGINGDIRECTORY || GITHUB_WORKSPACE)\n-  mochaFile = path.join(… || __dirname, 'test-results/…')\n+  mochaFile = path.join(… || testRoot, 'test-results/…')\n-glob.sync(__dirname + '/../out/test/**/*.test.js')\n+glob.sync(path.posix.join(testRoot,\n+  '../out/test/**/*.test.js'))\n   .forEach(file => mocha.addFile(file))\n mocha.run(failures => process.exit(failures ? -1 : 0))"
+    },
+    {
+      "id": "file:extensions/html-language-features/server/tsconfig.json",
+      "parent": "mod:html/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "tsconfig.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "TypeScript module setting changes from Node16 to esnext.",
+      "path": "extensions/html-language-features/server/tsconfig.json",
+      "language": "json",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/esbuild.browser.mts",
+      "parent": "mod:repo-extensions/json-language-features",
+      "level": 2,
+      "kind": "config",
+      "label": "esbuild.browser.mts",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Browser (web worker) server build switches to format 'esm'.",
+      "path": "extensions/json-language-features/esbuild.browser.mts",
+      "lines": {
+        "added": 1,
+        "removed": 0
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/esbuild.mts",
+      "parent": "mod:repo-extensions/json-language-features",
+      "level": 2,
+      "kind": "config",
+      "label": "esbuild.mts",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Node server build switches to format 'esm', externalizes fs, and adds a createRequire banner for CommonJS code inside the bundle.",
+      "path": "extensions/json-language-features/esbuild.mts",
+      "lines": {
+        "added": 7,
+        "removed": 0
+      },
+      "pseudocode": " run({ platform: 'node', … }) → resolveOptions(config)\n-  format: config.format ?? 'cjs'\n+  format: 'esm'\n-  external: ['vscode']\n+  external: ['vscode', 'typescript', 'fs']\n+  banner.js =\n+    import { createRequire } from 'module';\n+    const require = createRequire(import.meta.url);"
+    },
+    {
+      "id": "file:extensions/json-language-features/server/package-lock.json",
+      "parent": "mod:json/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "package-lock.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Lockfile update: vscode-json-languageservice 6.0.0-next.1, which pins jsonc-parser 4.0.0-next.1.",
+      "path": "extensions/json-language-features/server/package-lock.json",
+      "language": "json",
+      "lines": {
+        "added": 10,
+        "removed": 9
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/server/package.json",
+      "parent": "mod:json/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "package.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Declares \"type\": \"module\" and moves vscode-json-languageservice and jsonc-parser to @next prereleases.",
+      "path": "extensions/json-language-features/server/package.json",
+      "language": "json",
+      "lines": {
+        "added": 4,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/server/src/browser/jsonServerMain.ts",
+      "parent": "mod:json/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "jsonServerMain.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/json-language-features/server/src/browser/jsonServerMain.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/server/src/jsonServer.ts",
+      "parent": "mod:json/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "jsonServer.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+3 −3)).",
+      "path": "extensions/json-language-features/server/src/jsonServer.ts",
+      "language": "ts",
+      "lines": {
+        "added": 3,
+        "removed": 3
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/server/src/node/jsonServerMain.ts",
+      "parent": "mod:json/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "jsonServerMain.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Imports request-light by default import and destructures xhr, configure and getErrorStatusDescription, since named imports from that CommonJS package fail under ESM.",
+      "path": "extensions/json-language-features/server/src/node/jsonServerMain.ts",
+      "language": "ts",
+      "lines": {
+        "added": 5,
+        "removed": 3
+      },
+      "pseudocode": "-import { xhr, XHRResponse, … } from 'request-light'\n+import requestLight, { XHRResponse } from 'request-light'\n+const { xhr, configure: configureHttpRequests,\n+  getErrorStatusDescription } = requestLight\n getHTTPRequestService().getContent(uri)\n   xhr({ url: uri, followRedirects: 5, headers })\n   reject(error.responseText || getErrorStatusDescription(…))\n runtime = { file, http, configureHttpRequests }\n-import { startServer } from '../jsonServer'\n+import { startServer } from '../jsonServer.js'"
+    },
+    {
+      "id": "file:extensions/json-language-features/server/src/utils/runner.ts",
+      "parent": "mod:json/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "runner.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+1 −1)).",
+      "path": "extensions/json-language-features/server/src/utils/runner.ts",
+      "language": "ts",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/server/src/utils/validation.ts",
+      "parent": "mod:json/server-src",
+      "level": 2,
+      "kind": "file",
+      "label": "validation.ts",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Relative imports gain the .js suffix that ESM resolution requires (Modified (+2 −2)).",
+      "path": "extensions/json-language-features/server/src/utils/validation.ts",
+      "language": "ts",
+      "lines": {
+        "added": 2,
+        "removed": 2
+      }
+    },
+    {
+      "id": "file:extensions/json-language-features/server/tsconfig.json",
+      "parent": "mod:json/server-pkg",
+      "level": 2,
+      "kind": "config",
+      "label": "tsconfig.json",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "TypeScript module setting changes from Node16 to esnext.",
+      "path": "extensions/json-language-features/server/tsconfig.json",
+      "language": "json",
+      "lines": {
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "id": "sym:extensions/html-language-features/esbuild.mts#serverBuild",
+      "parent": "file:extensions/html-language-features/esbuild.mts",
+      "level": 3,
+      "kind": "resource",
+      "label": "HTML server ESM build",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "The node server run(): format 'esm', externals vscode/typescript/fs, and the createRequire banner.",
+      "code": " \trun({\n \t\tplatform: 'node',\n+\t\tformat: 'esm',\n \t\tentryPoints: {\n \t\t\t'htmlServerMain': path.join(extensionRoot, 'server', 'src', 'node', 'htmlServerNodeMain.ts'),\n \t\t},\n@@ -31,7 +32,12 @@ await Promise.all([\n \t\toutdir: path.join(extensionRoot, 'server', 'dist', 'node'),\n \t\tadditionalOptions: {\n \t\t\ttsconfig: path.join(extensionRoot, 'server', 'tsconfig.json'),\n-\t\t\texternal: ['vscode', 'typescript'],\n+\t\t\texternal: ['vscode', 'typescript', 'fs'],\n+\t\t\tbanner: {\n+\t\t\t\t// `@vscode/l10n` is bundled as CommonJS and still calls `require('fs')` internally.\n+\t\t\t\t// Provide Node's `require` in the generated ESM output so those imports keep working.\n+\t\t\t\tjs: `import { createRequire } from 'module'; const require = createRequire(import.meta.url);`,\n+\t\t\t},"
+    },
+    {
+      "id": "sym:extensions/css-language-features/esbuild.mts#serverBuild",
+      "parent": "file:extensions/css-language-features/esbuild.mts",
+      "level": 3,
+      "kind": "resource",
+      "label": "CSS server ESM build",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "The node server run(): format 'esm', externals, and the createRequire banner.",
+      "code": " \trun({\n \t\tplatform: 'node',\n+\t\tformat: 'esm',\n \t\tentryPoints: {\n \t\t\t'cssServerMain': path.join(extensionRoot, 'server', 'src', 'node', 'cssServerNodeMain.ts'),\n \t\t},\n@@ -31,6 +32,12 @@ await Promise.all([\n \t\toutdir: path.join(extensionRoot, 'server', 'dist', 'node'),\n \t\tadditionalOptions: {\n \t\t\ttsconfig: path.join(extensionRoot, 'server', 'tsconfig.json'),\n+\t\t\texternal: ['vscode', 'typescript', 'fs'],\n+\t\t\tbanner: {\n+\t\t\t\t// `@vscode/l10n` is bundled as CommonJS and still calls `require('fs')` internally.\n+\t\t\t\t// Provide Node's `require` in the generated ESM output so those imports keep working.\n+\t\t\t\tjs: `import { createRequire } from 'module'; const require = createRequire(import.meta.url);`,\n+\t\t\t},\n \t\t},"
+    },
+    {
+      "id": "sym:extensions/json-language-features/esbuild.mts#serverBuild",
+      "parent": "file:extensions/json-language-features/esbuild.mts",
+      "level": 3,
+      "kind": "resource",
+      "label": "JSON server ESM build",
+      "status": "modified",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "The node server run(): format 'esm', externals, and the createRequire banner.",
+      "code": " \trun({\n \t\tplatform: 'node',\n+\t\tformat: 'esm',\n \t\tentryPoints: {\n \t\t\t'jsonServerMain': path.join(extensionRoot, 'server', 'src', 'node', 'jsonServerNodeMain.ts'),\n \t\t},\n@@ -31,6 +32,12 @@ await Promise.all([\n \t\toutdir: path.join(extensionRoot, 'server', 'dist', 'node'),\n \t\tadditionalOptions: {\n \t\t\ttsconfig: path.join(extensionRoot, 'server', 'tsconfig.json'),\n+\t\t\texternal: ['vscode', 'typescript', 'fs'],\n+\t\t\tbanner: {\n+\t\t\t\t// `@vscode/l10n` is bundled as CommonJS and still calls `require('fs')` internally.\n+\t\t\t\t// Provide Node's `require` in the generated ESM output so those imports keep working.\n+\t\t\t\tjs: `import { createRequire } from 'module'; const require = createRequire(import.meta.url);`,\n+\t\t\t},\n \t\t},"
+    },
+    {
+      "id": "sym:extensions/html-language-features/server/src/modes/languageModes.ts#getLanguageModes",
+      "parent": "file:extensions/html-language-features/server/src/modes/languageModes.ts",
+      "level": 3,
+      "kind": "function",
+      "label": "getLanguageModes",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Builds the embedded language modes; its clientCapabilities parameter is now typed through the HtmlClientCapabilities alias.",
+      "code": " \n-export function getLanguageModes(supportedLanguages: { [languageId: string]: boolean }, workspace: Workspace, clientCapabilities: ClientCapabilities, requestService: FileSystemProvider): LanguageModes {\n+export function getLanguageModes(supportedLanguages: { [languageId: string]: boolean }, workspace: Workspace, clientCapabilities: HtmlClientCapabilities, requestService: FileSystemProvider): LanguageModes {\n \tconst htmlLanguageService = getHTMLLanguageService({ clientCapabilities, fileSystemProvider: requestService });\n \tconst cssLanguageService = getCSSLanguageService({ clientCapabilities, fileSystemProvider: requestService });"
+    },
+    {
+      "id": "sym:extensions/html-language-features/server/src/modes/languageModes.ts#reexports",
+      "parent": "file:extensions/html-language-features/server/src/modes/languageModes.ts",
+      "level": 3,
+      "kind": "type",
+      "label": "ESM-safe re-exports",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Type-only names move to export type; ClientCapabilities and TokenType are imported and re-exported as values.",
+      "code": " \n-export { ClientCapabilities, DocumentContext, LanguageService, HTMLDocument, HTMLFormatConfiguration, TokenType } from 'vscode-html-languageservice';\n+export type { DocumentContext, LanguageService, HTMLDocument, HTMLFormatConfiguration } from 'vscode-html-languageservice';\n+export { ClientCapabilities, TokenType };\n \n export { TextDocument, DocumentUri } from 'vscode-languageserver-textdocument';"
+    },
+    {
+      "id": "sym:extensions/html-language-features/server/src/modes/javascriptLibs.ts#serverFolder",
+      "parent": "file:extensions/html-language-features/server/src/modes/javascriptLibs.ts",
+      "level": 3,
+      "kind": "constant",
+      "label": "serverFolder",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Server root derived from import.meta.dirname; used to find TypeScript lib .d.ts files and jquery.d.ts.",
+      "code": " \n-const serverFolder = basename(__dirname) === 'dist' ? dirname(__dirname) : dirname(dirname(__dirname));\n+// Resolve the server root from either the compiled `out` tree or the source tree.\n+const thisDir = import.meta.dirname;\n+const serverFolder = basename(thisDir) === 'dist' ? dirname(thisDir) : dirname(dirname(thisDir));\n const TYPESCRIPT_LIB_SOURCE = join(serverFolder, '../../node_modules/typescript/lib');\n const JQUERY_PATH = join(serverFolder, 'lib/jquery.d.ts');"
+    },
+    {
+      "id": "sym:extensions/json-language-features/server/src/node/jsonServerMain.ts#requestLight",
+      "parent": "file:extensions/json-language-features/server/src/node/jsonServerMain.ts",
+      "level": 3,
+      "kind": "constant",
+      "label": "request-light interop",
+      "status": "modified",
+      "concepts": [
+        "backend"
+      ],
+      "summary": "Default import of request-light, destructured into xhr, configureHttpRequests and getErrorStatusDescription.",
+      "code": " \n-import { xhr, XHRResponse, configure as configureHttpRequests, getErrorStatusDescription } from 'request-light';\n+import requestLight, { XHRResponse } from 'request-light';\n import { URI as Uri } from 'vscode-uri';\n import { promises as fs } from 'fs';\n import * as l10n from '@vscode/l10n';"
+    },
+    {
+      "id": "file:extensions/esbuild-extension-common.mts",
+      "parent": "repo:extensions",
+      "level": 2,
+      "kind": "file",
+      "label": "esbuild-extension-common.mts",
+      "status": "unchanged",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Shared esbuild runner: format defaults to cjs unless a config passes one, and additionalOptions are spread last.",
+      "path": "extensions/esbuild-extension-common.mts",
+      "language": "ts",
+      "evidence": [
+        {
+          "path": "extensions/esbuild-extension-common.mts",
+          "side": "head",
+          "line": 52,
+          "text": "format: config.format ?? 'cjs'"
+        }
+      ]
+    },
+    {
+      "id": "sym:extensions/esbuild-extension-common.mts#run",
+      "parent": "file:extensions/esbuild-extension-common.mts",
+      "level": 3,
+      "kind": "function",
+      "label": "run()",
+      "status": "unchanged",
+      "concepts": [
+        "infra"
+      ],
+      "summary": "Builds one bundle; RunConfig already had an optional format: 'cjs' | 'esm' that the PR now sets.",
+      "evidence": [
+        {
+          "path": "extensions/esbuild-extension-common.mts",
+          "side": "head",
+          "line": 36,
+          "text": "readonly format?: 'cjs' | 'esm';"
+        }
+      ]
+    },
+    {
+      "id": "file:extensions/html-language-features/client/src/node/htmlClientMain.ts",
+      "parent": "mod:repo-extensions/html-language-features/client",
+      "level": 2,
+      "kind": "file",
+      "label": "node/htmlClientMain.ts",
+      "status": "unchanged",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "Desktop client: forks the server from server/dist/node/htmlServerMain over IPC. Unchanged.",
+      "path": "extensions/html-language-features/client/src/node/htmlClientMain.ts",
+      "language": "ts",
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/client/src/node/htmlClientMain.ts",
+          "side": "head",
+          "line": 32,
+          "text": "run: { module: serverModule, transport: TransportKind.ipc }"
+        }
+      ]
+    },
+    {
+      "id": "file:extensions/html-language-features/client/src/browser/htmlClientMain.ts",
+      "parent": "mod:repo-extensions/html-language-features/client",
+      "level": 2,
+      "kind": "file",
+      "label": "browser/htmlClientMain.ts",
+      "status": "unchanged",
+      "concepts": [
+        "communication"
+      ],
+      "summary": "Web client: starts the server as new Worker(serverMain) with no { type: 'module' }. Unchanged.",
+      "path": "extensions/html-language-features/client/src/browser/htmlClientMain.ts",
+      "language": "ts",
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/client/src/browser/htmlClientMain.ts",
+          "side": "head",
+          "line": 17,
+          "text": "new Worker(serverMain.toString())"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "sym:extensions/css-language-features/esbuild.mts#serverBuild",
+      "to": "sym:extensions/esbuild-extension-common.mts#run",
+      "kind": "calls",
+      "status": "modified",
+      "label": "run({ format: 'esm' }) node",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/esbuild.mts",
+          "side": "head",
+          "line": 27,
+          "text": "format: 'esm'"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/css-language-features/esbuild.browser.mts",
+      "to": "sym:extensions/esbuild-extension-common.mts#run",
+      "kind": "calls",
+      "status": "modified",
+      "label": "run({ format: 'esm' }) browser",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/esbuild.browser.mts",
+          "side": "head",
+          "line": 27,
+          "text": "format: 'esm'"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/css-language-features/esbuild.mts#serverBuild",
+      "to": "ext:l10n",
+      "kind": "configures",
+      "status": "added",
+      "label": "createRequire banner",
+      "concepts": [
+        "infra",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/esbuild.mts",
+          "side": "head",
+          "line": 37,
+          "text": "`@vscode/l10n` is bundled as CommonJS"
+        },
+        {
+          "path": "extensions/css-language-features/esbuild.mts",
+          "side": "head",
+          "line": 39,
+          "text": "const require = createRequire(import.meta.url);"
+        }
+      ],
+      "inferred": "relies on @vscode/l10n's bundled CommonJS code still calling require('fs'), as the PR's comment states; not visible in this repo"
+    },
+    {
+      "from": "sym:extensions/html-language-features/esbuild.mts#serverBuild",
+      "to": "sym:extensions/esbuild-extension-common.mts#run",
+      "kind": "calls",
+      "status": "modified",
+      "label": "run({ format: 'esm' }) node",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/esbuild.mts",
+          "side": "head",
+          "line": 27,
+          "text": "format: 'esm'"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/esbuild.browser.mts",
+      "to": "sym:extensions/esbuild-extension-common.mts#run",
+      "kind": "calls",
+      "status": "modified",
+      "label": "run({ format: 'esm' }) browser",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/esbuild.browser.mts",
+          "side": "head",
+          "line": 102,
+          "text": "format: 'esm'"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/html-language-features/esbuild.mts#serverBuild",
+      "to": "ext:l10n",
+      "kind": "configures",
+      "status": "added",
+      "label": "createRequire banner",
+      "concepts": [
+        "infra",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/esbuild.mts",
+          "side": "head",
+          "line": 37,
+          "text": "`@vscode/l10n` is bundled as CommonJS"
+        },
+        {
+          "path": "extensions/html-language-features/esbuild.mts",
+          "side": "head",
+          "line": 39,
+          "text": "const require = createRequire(import.meta.url);"
+        }
+      ],
+      "inferred": "relies on @vscode/l10n's bundled CommonJS code still calling require('fs'), as the PR's comment states; not visible in this repo"
+    },
+    {
+      "from": "sym:extensions/json-language-features/esbuild.mts#serverBuild",
+      "to": "sym:extensions/esbuild-extension-common.mts#run",
+      "kind": "calls",
+      "status": "modified",
+      "label": "run({ format: 'esm' }) node",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/esbuild.mts",
+          "side": "head",
+          "line": 27,
+          "text": "format: 'esm'"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/json-language-features/esbuild.browser.mts",
+      "to": "sym:extensions/esbuild-extension-common.mts#run",
+      "kind": "calls",
+      "status": "modified",
+      "label": "run({ format: 'esm' }) browser",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/esbuild.browser.mts",
+          "side": "head",
+          "line": 27,
+          "text": "format: 'esm'"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/json-language-features/esbuild.mts#serverBuild",
+      "to": "ext:l10n",
+      "kind": "configures",
+      "status": "added",
+      "label": "createRequire banner",
+      "concepts": [
+        "infra",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/esbuild.mts",
+          "side": "head",
+          "line": 37,
+          "text": "`@vscode/l10n` is bundled as CommonJS"
+        },
+        {
+          "path": "extensions/json-language-features/esbuild.mts",
+          "side": "head",
+          "line": 39,
+          "text": "const require = createRequire(import.meta.url);"
+        }
+      ],
+      "inferred": "relies on @vscode/l10n's bundled CommonJS code still calling require('fs'), as the PR's comment states; not visible in this repo"
+    },
+    {
+      "from": "file:extensions/css-language-features/server/package.json",
+      "to": "mod:css/server-src",
+      "kind": "configures",
+      "status": "modified",
+      "label": "\"type\": \"module\"",
+      "concepts": [
+        "infra",
+        "backend"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/server/package.json",
+          "side": "head",
+          "line": 10,
+          "text": "\"type\": \"module\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/css-language-features/server/tsconfig.json",
+      "to": "mod:css/server-src",
+      "kind": "configures",
+      "status": "modified",
+      "label": "module: esnext",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/server/tsconfig.json",
+          "side": "head",
+          "line": 10,
+          "text": "\"module\": \"esnext\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/package.json",
+      "to": "mod:repo-extensions/html-language-features/server",
+      "kind": "configures",
+      "status": "modified",
+      "label": "\"type\": \"module\"",
+      "concepts": [
+        "infra",
+        "backend"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/package.json",
+          "side": "head",
+          "line": 7,
+          "text": "\"type\": \"module\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/tsconfig.json",
+      "to": "mod:repo-extensions/html-language-features/server",
+      "kind": "configures",
+      "status": "modified",
+      "label": "module: esnext",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/tsconfig.json",
+          "side": "head",
+          "line": 10,
+          "text": "\"module\": \"esnext\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/json-language-features/server/package.json",
+      "to": "mod:json/server-src",
+      "kind": "configures",
+      "status": "modified",
+      "label": "\"type\": \"module\"",
+      "concepts": [
+        "infra",
+        "backend"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/server/package.json",
+          "side": "head",
+          "line": 7,
+          "text": "\"type\": \"module\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/json-language-features/server/tsconfig.json",
+      "to": "mod:json/server-src",
+      "kind": "configures",
+      "status": "modified",
+      "label": "module: esnext",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/server/tsconfig.json",
+          "side": "head",
+          "line": 12,
+          "text": "\"module\": \"esnext\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/package.json",
+      "to": "mod:html/modes",
+      "kind": "configures",
+      "status": "modified",
+      "label": "\"type\": \"module\"",
+      "concepts": [
+        "infra",
+        "backend"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/package.json",
+          "side": "head",
+          "line": 7,
+          "text": "\"type\": \"module\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/css-language-features/server/package.json",
+      "to": "ext:css-ls",
+      "kind": "configures",
+      "status": "modified",
+      "label": "^7.0.0-next.1",
+      "concepts": [
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/server/package.json",
+          "side": "head",
+          "line": 15,
+          "text": "\"vscode-css-languageservice\": \"^7.0.0-next.1\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/package.json",
+      "to": "ext:css-ls",
+      "kind": "configures",
+      "status": "modified",
+      "label": "^7.0.0-next.1",
+      "concepts": [
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/package.json",
+          "side": "head",
+          "line": 14,
+          "text": "\"vscode-css-languageservice\": \"^7.0.0-next.1\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/package.json",
+      "to": "ext:html-ls",
+      "kind": "configures",
+      "status": "modified",
+      "label": "^6.0.0-next.1",
+      "concepts": [
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/package.json",
+          "side": "head",
+          "line": 15,
+          "text": "\"vscode-html-languageservice\": \"^6.0.0-next.1\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/json-language-features/server/package.json",
+      "to": "ext:json-ls",
+      "kind": "configures",
+      "status": "modified",
+      "label": "^6.0.0-next.1",
+      "concepts": [
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/server/package.json",
+          "side": "head",
+          "line": 19,
+          "text": "\"vscode-json-languageservice\": \"^6.0.0-next.1\""
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/html-language-features/server/src/modes/languageModes.ts#reexports",
+      "to": "ext:html-ls",
+      "kind": "imports",
+      "status": "modified",
+      "label": "export type { … }",
+      "concepts": [
+        "backend",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/modes/languageModes.ts",
+          "side": "head",
+          "line": 36,
+          "text": "export type { DocumentContext, LanguageService, HTMLDocument, HTMLFormatConfiguration } from 'vscode-html-languageservice';"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/html-language-features/server/src/modes/languageModes.ts#getLanguageModes",
+      "to": "ext:css-ls",
+      "kind": "imports",
+      "status": "modified",
+      "label": "getCSSLanguageService",
+      "concepts": [
+        "backend",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/modes/languageModes.ts",
+          "side": "head",
+          "line": 6,
+          "text": "import { getCSSLanguageService } from 'vscode-css-languageservice';"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/css-language-features/server/src/cssServer.ts",
+      "to": "ext:css-ls",
+      "kind": "imports",
+      "status": "modified",
+      "label": "vscode-css-languageservice",
+      "concepts": [
+        "backend",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/server/src/cssServer.ts",
+          "side": "head",
+          "line": 10,
+          "text": "from 'vscode-css-languageservice'"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/json-language-features/server/src/jsonServer.ts",
+      "to": "ext:json-ls",
+      "kind": "imports",
+      "status": "modified",
+      "label": "vscode-json-languageservice",
+      "concepts": [
+        "backend",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/server/src/jsonServer.ts",
+          "side": "head",
+          "line": 14,
+          "text": "from 'vscode-json-languageservice'"
+        }
+      ]
+    },
+    {
+      "from": "sym:extensions/json-language-features/server/src/node/jsonServerMain.ts#requestLight",
+      "to": "ext:request-light",
+      "kind": "imports",
+      "status": "modified",
+      "label": "default import + destructure",
+      "concepts": [
+        "backend",
+        "dependencies"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/json-language-features/server/src/node/jsonServerMain.ts",
+          "side": "head",
+          "line": 10,
+          "text": "import requestLight, { XHRResponse } from 'request-light';"
+        },
+        {
+          "path": "extensions/json-language-features/server/src/node/jsonServerMain.ts",
+          "side": "base",
+          "line": 10,
+          "text": "import { xhr, XHRResponse, configure as configureHttpRequests, getErrorStatusDescription } from 'request-light';"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/src/htmlServer.ts",
+      "to": "sym:extensions/html-language-features/server/src/modes/languageModes.ts#getLanguageModes",
+      "kind": "calls",
+      "status": "modified",
+      "label": "getLanguageModes(…, params.capabilities)",
+      "concepts": [
+        "backend"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/htmlServer.ts",
+          "side": "head",
+          "line": 160,
+          "text": "languageModes = getLanguageModes("
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/src/modes/javascriptMode.ts",
+      "to": "sym:extensions/html-language-features/server/src/modes/javascriptLibs.ts#serverFolder",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "loadLibrary",
+      "concepts": [
+        "backend"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/modes/javascriptMode.ts",
+          "side": "head",
+          "line": 46,
+          "text": "loadLibrary"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/client/src/node/htmlClientMain.ts",
+      "to": "mod:repo-extensions/html-language-features/server",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "fork dist/node/htmlServerMain (IPC)",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/client/src/node/htmlClientMain.ts",
+          "side": "head",
+          "line": 23,
+          "text": "/node/htmlServerMain`"
+        },
+        {
+          "path": "extensions/html-language-features/client/src/node/htmlClientMain.ts",
+          "side": "head",
+          "line": 32,
+          "text": "run: { module: serverModule, transport: TransportKind.ipc }"
+        }
+      ],
+      "inferred": "Node loads the extensionless dist entry as ESM only because server/package.json now says \"type\": \"module\"; depends on the Node runtime VS Code ships"
+    },
+    {
+      "from": "file:extensions/html-language-features/client/src/browser/htmlClientMain.ts",
+      "to": "mod:repo-extensions/html-language-features/server",
+      "kind": "calls",
+      "status": "unchanged",
+      "label": "new Worker (classic)",
+      "concepts": [
+        "communication"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/client/src/browser/htmlClientMain.ts",
+          "side": "head",
+          "line": 17,
+          "text": "new Worker(serverMain.toString())"
+        }
+      ],
+      "inferred": "a classic (non-module) Worker runs the ESM bundle only if esbuild emits no top-level import/export or import.meta for the browser entry"
+    },
+    {
+      "from": "file:extensions/html-language-features/client/tsconfig.json",
+      "to": "file:extensions/html-language-features/client/src/node/htmlClientMain.ts",
+      "kind": "configures",
+      "status": "modified",
+      "label": "module: nodenext",
+      "concepts": [
+        "infra"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/client/tsconfig.json",
+          "side": "head",
+          "line": 11,
+          "text": "\"moduleResolution\": \"nodenext\""
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/css-language-features/server/src/test/completion.test.ts",
+      "to": "file:extensions/css-language-features/server/src/cssServer.ts",
+      "kind": "tests",
+      "status": "modified",
+      "label": "path completion",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/server/src/test/completion.test.ts",
+          "side": "head",
+          "line": 63,
+          "text": "import.meta.dirname"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/css-language-features/server/test/index.js",
+      "to": "file:extensions/css-language-features/server/src/test/completion.test.ts",
+      "kind": "tests",
+      "status": "modified",
+      "label": "mocha glob out/test/**",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/css-language-features/server/test/index.js",
+          "side": "head",
+          "line": 38,
+          "text": "glob.sync(path.posix.join(testRoot"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/test/index.js",
+      "to": "file:extensions/html-language-features/server/src/test/formatting.test.ts",
+      "kind": "tests",
+      "status": "modified",
+      "label": "mocha glob out/test/**",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/test/index.js",
+          "side": "head",
+          "line": 38,
+          "text": "glob.sync(path.posix.join(testRoot"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/src/test/formatting.test.ts",
+      "to": "mod:html/modes",
+      "kind": "tests",
+      "status": "modified",
+      "label": "formatting fixtures",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/test/formatting.test.ts",
+          "side": "head",
+          "line": 48,
+          "text": "path.join(import.meta.dirname, '..', '..', 'src', 'test', 'fixtures', 'inputs'"
+        }
+      ]
+    },
+    {
+      "from": "file:extensions/html-language-features/server/src/test/completions.test.ts",
+      "to": "sym:extensions/html-language-features/server/src/modes/languageModes.ts#getLanguageModes",
+      "kind": "tests",
+      "status": "modified",
+      "label": "completions",
+      "concepts": [
+        "tests"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/test/completions.test.ts",
+          "side": "head",
+          "line": 62,
+          "text": "getLanguageModes("
+        }
+      ]
+    }
+  ],
+  "highlights": [
+    {
+      "title": "Three language servers now run as ES modules",
+      "description": "Each server's package.json declares \"type\": \"module\" and its tsconfig moves from Node16 to esnext, so both the out/ test build and the dist/ bundles load as ESM. The clients are not touched.",
+      "nodeIds": [
+        "file:extensions/html-language-features/server/package.json",
+        "file:extensions/css-language-features/server/package.json",
+        "file:extensions/json-language-features/server/package.json",
+        "file:extensions/html-language-features/server/tsconfig.json",
+        "file:extensions/css-language-features/server/tsconfig.json",
+        "file:extensions/json-language-features/server/tsconfig.json"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/package.json",
+          "side": "head",
+          "line": 7,
+          "text": "\"type\": \"module\""
+        },
+        {
+          "path": "extensions/html-language-features/server/tsconfig.json",
+          "side": "head",
+          "line": 10,
+          "text": "\"module\": \"esnext\""
+        }
+      ]
+    },
+    {
+      "title": "esbuild emits ESM, with a require shim for l10n",
+      "description": "All six server builds pass format: 'esm' to the shared run(), which defaulted to cjs. The Node builds also add fs to the externals and a createRequire banner, because bundled @vscode/l10n still calls require('fs').",
+      "nodeIds": [
+        "sym:extensions/html-language-features/esbuild.mts#serverBuild",
+        "sym:extensions/css-language-features/esbuild.mts#serverBuild",
+        "sym:extensions/json-language-features/esbuild.mts#serverBuild",
+        "file:extensions/html-language-features/esbuild.browser.mts",
+        "sym:extensions/esbuild-extension-common.mts#run",
+        "ext:l10n"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/esbuild.mts",
+          "side": "head",
+          "line": 39,
+          "text": "const require = createRequire(import.meta.url);"
+        },
+        {
+          "path": "extensions/esbuild-extension-common.mts",
+          "side": "head",
+          "line": 52,
+          "text": "format: config.format ?? 'cjs'"
+        }
+      ],
+      "inferred": "the banner's need depends on @vscode/l10n's CommonJS internals, which the PR states in a comment but the repo does not show"
+    },
+    {
+      "title": "Language services move to @next prereleases",
+      "description": "vscode-css-languageservice ^7.0.0-next.1, vscode-html-languageservice ^6.0.0-next.1 and vscode-json-languageservice ^6.0.0-next.1 replace the stable releases, and the JSON lockfile pins jsonc-parser 4.0.0-next.1. The install-service-next scripts now install @next.",
+      "nodeIds": [
+        "file:extensions/html-language-features/server/package.json",
+        "file:extensions/json-language-features/server/package-lock.json",
+        "ext:css-ls",
+        "ext:html-ls",
+        "ext:json-ls"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/package.json",
+          "side": "head",
+          "line": 15,
+          "text": "\"vscode-html-languageservice\": \"^6.0.0-next.1\""
+        },
+        {
+          "path": "extensions/json-language-features/server/package-lock.json",
+          "side": "head",
+          "line": 77,
+          "text": "\"jsonc-parser\": \"4.0.0-next.1\""
+        }
+      ],
+      "inferred": "that these prereleases are ESM-compatible builds of the same API comes from the version tags; the packages are not in this repo"
+    },
+    {
+      "title": "Relative imports gain .js across the servers",
+      "description": "About 100 import lines in 50 server and test files add the .js suffix that ESM resolution needs. It is mechanical: skim the Patterns card and spot-check one file.",
+      "nodeIds": [
+        "file:extensions/html-language-features/server/src/modes/languageModes.ts",
+        "file:extensions/html-language-features/server/src/htmlServer.ts",
+        "file:extensions/css-language-features/server/src/cssServer.ts",
+        "file:extensions/json-language-features/server/src/jsonServer.ts"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/modes/languageModes.ts",
+          "side": "head",
+          "line": 21,
+          "text": "import { getCSSMode } from './cssMode.js';"
+        }
+      ]
+    },
+    {
+      "title": "Two CommonJS interop fixes",
+      "description": "languageModes.ts splits its vscode-html-languageservice re-export into export type plus a value export of ClientCapabilities and TokenType. jsonServerMain.ts default-imports request-light and destructures its functions. Check these two by hand.",
+      "nodeIds": [
+        "sym:extensions/html-language-features/server/src/modes/languageModes.ts#reexports",
+        "sym:extensions/html-language-features/server/src/modes/languageModes.ts#getLanguageModes",
+        "sym:extensions/json-language-features/server/src/node/jsonServerMain.ts#requestLight",
+        "ext:request-light"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/src/modes/languageModes.ts",
+          "side": "head",
+          "line": 37,
+          "text": "export { ClientCapabilities, TokenType };"
+        },
+        {
+          "path": "extensions/json-language-features/server/src/node/jsonServerMain.ts",
+          "side": "head",
+          "line": 15,
+          "text": "const { xhr, configure: configureHttpRequests, getErrorStatusDescription } = requestLight;"
+        }
+      ]
+    },
+    {
+      "title": "Clients still fork and spawn the servers unchanged",
+      "description": "The desktop client forks server/dist/node/htmlServerMain over IPC, and the web client starts a classic new Worker(serverMain) with no type: 'module'. Both now receive ESM bundles.",
+      "nodeIds": [
+        "file:extensions/html-language-features/client/src/node/htmlClientMain.ts",
+        "file:extensions/html-language-features/client/src/browser/htmlClientMain.ts",
+        "file:extensions/html-language-features/client/tsconfig.json",
+        "mod:repo-extensions/html-language-features/server"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/client/src/browser/htmlClientMain.ts",
+          "side": "head",
+          "line": 17,
+          "text": "new Worker(serverMain.toString())"
+        },
+        {
+          "path": "extensions/html-language-features/client/src/node/htmlClientMain.ts",
+          "side": "head",
+          "line": 32,
+          "text": "run: { module: serverModule, transport: TransportKind.ipc }"
+        }
+      ],
+      "inferred": "the classic worker works only while the browser ESM bundle has no top-level import/export or import.meta; the Node fork depends on the shipped Node honouring type: module"
+    },
+    {
+      "title": "Tests and runners drop __dirname and require",
+      "description": "Fixture paths use import.meta.dirname, and both mocha runners (test/index.js) switch to import, a testRoot from import.meta.dirname and a path.posix.join glob.",
+      "nodeIds": [
+        "file:extensions/css-language-features/server/test/index.js",
+        "file:extensions/html-language-features/server/test/index.js",
+        "file:extensions/css-language-features/server/src/test/completion.test.ts",
+        "file:extensions/html-language-features/server/src/test/formatting.test.ts",
+        "sym:extensions/html-language-features/server/src/modes/javascriptLibs.ts#serverFolder"
+      ],
+      "evidence": [
+        {
+          "path": "extensions/html-language-features/server/test/index.js",
+          "side": "head",
+          "line": 11,
+          "text": "const testRoot = import.meta.dirname;"
+        },
+        {
+          "path": "extensions/html-language-features/server/src/modes/javascriptLibs.ts",
+          "side": "head",
+          "line": 12,
+          "text": "const thisDir = import.meta.dirname;"
+        }
+      ],
+      "inferred": "import.meta.dirname needs Node 20.11 or later; depends on the Node version used for tests and shipped with VS Code"
+    }
+  ],
+  "patterns": [
+    {
+      "id": "esbuild-esm",
+      "label": "esbuild format: 'esm'",
+      "name": "esbuild server builds: format 'esm' + createRequire banner",
+      "verdict": "check-once",
+      "summary": "All six server builds set format: 'esm'. The three Node builds also externalize fs and inject a createRequire banner; the HTML build already had externals and keeps typescript.",
+      "match": [
+        {
+          "path": "esbuild(\\.browser)?\\.mts$",
+          "line": "."
+        }
+      ]
+    },
+    {
+      "id": "type-module",
+      "label": "package.json type + @next",
+      "name": "server package.json: \"type\": \"module\" and @next language services",
+      "verdict": "check-once",
+      "summary": "Each server package.json gains \"type\": \"module\" and moves its language service (and jsonc-parser for JSON) to an @next prerelease; install-service-next follows.",
+      "match": [
+        {
+          "path": "server/package\\.json$",
+          "line": "."
+        }
+      ]
+    },
+    {
+      "id": "tsconfig-module",
+      "label": "tsconfig module",
+      "name": "tsconfig module: Node16 → esnext / nodenext",
+      "verdict": "mechanical",
+      "summary": "Server tsconfigs move to module esnext; the HTML client moves to nodenext with moduleResolution nodenext.",
+      "match": [
+        {
+          "path": "tsconfig\\.json$",
+          "line": "\"module(Resolution)?\""
+        }
+      ]
+    },
+    {
+      "id": "runner-esm",
+      "label": "mocha runner to ESM",
+      "name": "test/index.js: require/__dirname → import/import.meta.dirname",
+      "verdict": "mechanical",
+      "summary": "Both mocha runners are rewritten line for line: imports instead of require, testRoot from import.meta.dirname, and a path.posix.join glob.",
+      "match": [
+        {
+          "path": "server/test/index\\.js$",
+          "line": "."
+        }
+      ]
+    },
+    {
+      "id": "import-meta-dirname",
+      "label": "__dirname → import.meta",
+      "name": "__dirname → import.meta.dirname",
+      "verdict": "mechanical",
+      "summary": "Test fixture paths and javascriptLibs.ts resolve from import.meta.dirname, since ESM has no __dirname.",
+      "match": [
+        {
+          "line": "__dirname|import\\.meta\\.dirname|basename\\(thisDir\\)"
+        }
+      ]
+    },
+    {
+      "id": "js-suffix",
+      "label": "relative import .js",
+      "name": "relative imports gain the .js suffix",
+      "verdict": "mechanical",
+      "summary": "Every relative import and re-export in the three servers and their tests adds .js, as ESM resolution requires. No other change on these lines.",
+      "match": [
+        {
+          "line": "from '\\.\\.?/[^']*'"
+        },
+        {
+          "line": "import\\('\\.\\.?/[^']*'\\)"
+        }
+      ]
+    }
+  ],
+  "migration": {
+    "from": [
+      {
+        "tool": "CommonJS require",
+        "match": "require\\("
+      },
+      {
+        "tool": "__dirname",
+        "match": "__dirname"
+      },
+      {
+        "tool": "module Node16",
+        "match": "\"module\": \"Node16\""
+      }
+    ],
+    "to": [
+      {
+        "tool": "ESM import",
+        "match": "^\\+import "
+      },
+      {
+        "tool": "import.meta.dirname",
+        "match": "import\\.meta\\.dirname"
+      },
+      {
+        "tool": "esbuild ESM output",
+        "match": "format: 'esm'"
+      },
+      {
+        "tool": "module esnext/nodenext",
+        "match": "\"module\": \"(esnext|nodenext)\""
+      }
+    ]
+  }
+}
