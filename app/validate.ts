@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { countedFiles, parseDiff, type PrSnapshot } from "./graph-kit.ts";
 import { lineHas, readAt } from "./lib/source.ts";
+import { createModel, type PrImpact } from "./page/core.ts";
 import {
   EDGE_KINDS,
   FILE_KINDS,
@@ -57,6 +58,7 @@ export interface ValidationReport {
   warnings: string[];
   checked: { files: number; excerpts: number; evidence: number } | null;
   stats?: { nodes: number; edges: number; levels: number[]; concepts: [string, number][] };
+  impact?: PrImpact;
 }
 
 // Exhaustive key list helper so any field added to app/pr-graph.ts must be added to FIELDS (or tsc errors).
@@ -454,7 +456,8 @@ export function validateGraph(raw: unknown, work: WorkData | null = null): Valid
   }
 
   const levels = [0, 1, 2, 3].map((l) => graph.nodes.filter((n) => n.level === l).length);
-  return { errors, warnings, checked: work ? checked : null, stats: { nodes: graph.nodes.length, edges: graph.edges.length, levels, concepts: [...conceptUse] } };
+  const impact = createModel(graph).prImpact();
+  return { errors, warnings, checked: work ? checked : null, stats: { nodes: graph.nodes.length, edges: graph.edges.length, levels, concepts: [...conceptUse] }, impact };
 }
 
 const compiles = (src: string): boolean => {
@@ -632,9 +635,10 @@ function checkPseudocode(g: PrGraph, errors: string[], warnings: string[]): void
   if (boxes.length) warnings.push(`pseudocode missing on ${boxes.length} changed service or module box(es): ${list(boxes)}; the Pseudocode view shows what is inside them instead`);
 }
 
-export function printReport(file: string, { errors, warnings, stats, checked }: ValidationReport): void {
+export function printReport(file: string, { errors, warnings, stats, checked, impact }: ValidationReport): void {
   console.log(`${file}: ${errors.length} error(s), ${warnings.length} warning(s)`);
   if (stats) console.log(`  nodes ${stats.nodes} (levels 0/1/2/3: ${stats.levels.join("/")}), edges ${stats.edges}, concepts ${stats.concepts.map(([c, n]) => `${c}:${n}`).join(" ")}`);
+  if (impact?.headline) console.log(`  impact: ${impact.headline} — ${impact.detail}`);
   if (checked) console.log(`  checked against GitHub and the code: ${checked.files} files, ${checked.excerpts} code excerpts, ${checked.evidence} evidence lines`);
   else console.log("  NOT checked against GitHub or the code (no --work)");
   for (const e of errors) console.log(`  ERROR ${e}`);

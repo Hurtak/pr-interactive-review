@@ -4253,6 +4253,12 @@ const MODE_BY_KEY: Record<string, Mode> = {
       ${crumbs ? `<div class="crumbs">${crumbs}</div>` : ""}
       <div class="tagrow">${statusChip(n.status, "", ST[n.status].label).replace("<b></b>", "")}${steps.map((st) => `<button class="cchip" type="button" data-go="${st.n}" title="${esc(st.title)}${tourShown() ? "" : isAlt() ? " (opens the tour on the Map)" : " (opens the tour)"}">Step ${st.n}</button>`).join("")}</div>`;
     html += placementHint(n);
+    const usage = model.nodeUsage(n.id);
+    if (usage.unwired) {
+      html += `<div class="hint ins-hint">${UIICON.info}<div><b>New library with no runtime callers.</b>${usage.usageDetail ? ` ${esc(usage.usageDetail)}` : ""}</div></div>`;
+    } else if (n.level === 0 && usage.scopeTag && n.kind !== "infra") {
+      html += `<div class="hint ins-hint">${UIICON.info}<div>Only <b>${esc(usage.scopeTag.replace(/ only$/, ""))}</b> changed in this ${esc(kindLabel(n.kind))}; no production source files changed.</div></div>`;
+    }
     if (n.summary) html += `<p class="i-sum">${esc(n.summary)}</p>`;
     html += `<dl class="facts">`;
     if (n.path) {
@@ -5573,7 +5579,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
     const key = `${L}|${concept}`;
     if (psCache.has(key)) return psCache.get(key)!;
     let out: PsBlock[] = [];
-    if (L <= -2 && concept === "all") out = [{ node: null, rows: psRowsOf(pr.pseudocode || ""), code: false, path: null, label: null }];
+    if (L <= -2 && concept === "all") out = [{ node: null, isPr: true, rows: psRowsOf(pr.pseudocode || ""), code: false, path: null, label: null }];
     else if (L <= -1) {
       // A concept without pseudocode shows its services; a concept that is no service's main concept shows only its own.
       const one = concept !== "all" ? psConceptBlock(concept) : null;
@@ -5595,9 +5601,106 @@ const MODE_BY_KEY: Record<string, Mode> = {
     psCache.set(key, out);
     return out;
   }
+  /** Scope badge for a concept block when every changed file matching it is non-runtime or in an unwired new library. */
+  function psConceptTag(cid: string): { text: string; warn: boolean } | null {
+    const files = [...model.nodes.values()].filter((n) => n.level === 2 && !n.synthetic && n.status !== "unchanged" && model.nodeMatches(n, cid));
+    if (!files.length) return null;
+    let hasLiveCode = false;
+    let hasUnwiredCode = false;
+    let hasTests = false;
+    let hasConfig = false;
+    let hasDocs = false;
+    let hasInfra = false;
+    for (const f of files) {
+      const root = serviceOf(f);
+      const ru = root ? model.nodeUsage(root.id) : null;
+      if (f.kind === "test-file") hasTests = true;
+      else if (f.kind === "config") hasConfig = true;
+      else if (f.kind === "doc") hasDocs = true;
+      else if (root?.kind === "infra") hasInfra = true;
+      else if (ru?.unwired) hasUnwiredCode = true;
+      else hasLiveCode = true;
+    }
+    if (hasLiveCode) return null;
+    if (cid === "infra" && (hasConfig || hasInfra)) {
+      const parts: string[] = [];
+      if (hasConfig) parts.push("config");
+      if (hasInfra) parts.push("build");
+      return { text: `${parts.join(" & ")} only`, warn: false };
+    }
+    if (hasUnwiredCode) return { text: "new library · no runtime callers", warn: true };
+    const parts: string[] = [];
+    if (hasTests) parts.push("tests");
+    if (hasConfig) parts.push("config");
+    if (hasInfra) parts.push("build");
+    if (hasDocs) parts.push("docs");
+    return parts.length ? { text: `${parts.join(" & ")} only`, warn: false } : null;
+  }
+  /** Header on the whole-PR pseudocode card: a non-runtime callout when no existing runtime paths changed, plus a
+   *  compact scope strip of every changed top-level box and its role/callers. */
+  function psPrHeaderHtml(): string {
+    const impact = model.prImpact();
+    const roots = psRoots("all");
+    let out = "";
+    if (impact.headline) {
+      out += `<div class="psb-impact" role="note"><span class="psb-impact-h">${UIICON.info}<span>${esc(impact.headline)}</span></span>${impact.detail ? `<span class="psb-impact-d">${esc(impact.detail)}</span>` : ""}</div>`;
+    }
+    if (roots.length) {
+      const pills = roots
+        .map((r) => {
+          const u = model.nodeUsage(r.id);
+          const note = u.unwired
+            ? "new library · no runtime callers"
+            : u.scopeTag
+              ? u.scopeTag
+              : r.status === "added"
+                ? `new ${kindLabel(r.kind)}`
+                : u.usageTag || P.fmtLines(r.linesTotal);
+          const tipParts = [`${ST[r.status].label} ${kindLabel(r.kind)}`];
+          const fl = P.fmtLines(r.linesTotal);
+          if (fl) tipParts.push(fl);
+          if (u.usageDetail) tipParts.push(u.usageDetail);
+          else if (u.scopeTag) tipParts.push(u.scopeTag);
+          return `<span class="ps-pill st-${r.status}${u.unwired ? " warn" : ""}" title="${esc(tipParts.join(" · "))}"><span class="psb-st">${glyph(r.status)}</span><b>${esc(r.label)}</b>${note ? `<em>${esc(note)}</em>` : ""}</span>`;
+        })
+        .join("");
+      out += `<div class="psb-scope">${pills}</div>`;
+    }
+    return out;
+  }
   function psLabelHtml(b: PsBlock): string {
+    if (b.isPr) return psPrHeaderHtml();
     if (!b.label) return "";
-    if (b.label.text !== undefined) return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span></div>`;
+    if (b.label.text !== undefined) {
+      const n = b.node ? model.node(b.node) : undefined;
+      if (n && !n.synthetic && n.level <= 1) {
+        const u = model.nodeUsage(n.id);
+        const parentRoot = n.level === 1 ? serviceOf(n) : null;
+        const rootU = parentRoot ? model.nodeUsage(parentRoot.id) : null;
+        const tags: string[] = [];
+        if (n.level === 0) {
+          if (u.unwired) tags.push(`<span class="psb-tag warn" title="${esc(u.usageDetail ?? "")}">new library · no runtime callers</span>`);
+          else {
+            if (n.status === "added" && n.kind === "library") tags.push(`<span class="psb-tag">new library</span>`);
+            if (u.usageTag) tags.push(`<span class="psb-tag" title="${esc(u.usageDetail ?? "")}">${esc(u.usageTag)}</span>`);
+            if (u.scopeTag) tags.push(`<span class="psb-tag muted">${esc(u.scopeTag)}</span>`);
+          }
+        } else {
+          if (u.scopeTag) tags.push(`<span class="psb-tag muted">${esc(u.scopeTag)}</span>`);
+          else if (rootU?.unwired) tags.push(`<span class="psb-tag warn" title="${esc(rootU.usageDetail ?? "")}">no runtime callers</span>`);
+        }
+        const fl = P.fmtLines(n.linesTotal);
+        const parentHtml = parentRoot ? `<span class="psb-parent">${esc(parentRoot.label)}<span class="sep">›</span></span>` : "";
+        const meta = tags.length || fl ? `<span class="psb-meta">${tags.join("")}${fl ? `<span class="psb-lines">${esc(fl)}</span>` : ""}</span>` : "";
+        return `<div class="psb-h"><span class="psb-st st-${n.status}" title="${esc(`${ST[n.status].label} ${kindLabel(n.kind)}`)}">${glyph(n.status)}</span>${parentHtml}<span class="psb-t">${esc(b.label.text)}</span>${meta}</div>`;
+      }
+      if (b.concept) {
+        const tag = psConceptTag(b.concept);
+        const meta = tag ? `<span class="psb-meta"><span class="psb-tag${tag.warn ? " warn" : " muted"}">${esc(tag.text)}</span></span>` : "";
+        return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span>${meta}</div>`;
+      }
+      return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span></div>`;
+    }
     const p = b.label.path;
     const i = p.lastIndexOf("/");
     const dir = i >= 0 ? `${P.shortPath(p.slice(0, i), 4)}/` : "";

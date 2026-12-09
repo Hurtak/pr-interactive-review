@@ -53,22 +53,48 @@ function cloneDir(repo: string): string {
   return join(workRoot, "repos", `${repo.replace(/\//g, "__")}.git`);
 }
 
-function prepareClone(meta: CaseMeta): string {
-  const clone = cloneDir(meta.repository);
-  if (!existsSync(clone)) {
-    mkdirSync(dirname(clone), { recursive: true });
-    execFileSync("git", ["init", "--quiet", "--bare", clone], { stdio: "inherit" });
-    execFileSync("git", ["-C", clone, "remote", "add", "origin", `https://github.com/${meta.repository}.git`], { stdio: "inherit" });
+function initBareClone(clone: string, repo: string): void {
+  mkdirSync(dirname(clone), { recursive: true });
+  execFileSync("git", ["init", "--quiet", "--bare", clone], { stdio: "inherit" });
+  execFileSync("git", ["-C", clone, "remote", "add", "origin", `https://github.com/${repo}.git`], { stdio: "inherit" });
+}
+
+function hasCommit(clone: string, sha: string): boolean {
+  try {
+    execFileSync("git", ["-C", clone, "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
   }
-  for (const sha of [meta.headSha, meta.mergeBaseSha]) {
+}
+
+/** Ensures each repository's bare clone holds every needed head and merge-base commit, batching missing SHAs per repo
+ *  into one shallow fetch so repeated `--depth=1` fetches cannot collide on `.git/shallow`. */
+function prepareClones(metas: CaseMeta[]): void {
+  const byRepo = new Map<string, Set<string>>();
+  for (const meta of metas) {
+    let shas = byRepo.get(meta.repository);
+    if (!shas) byRepo.set(meta.repository, (shas = new Set()));
+    shas.add(meta.headSha);
+    shas.add(meta.mergeBaseSha);
+  }
+  for (const [repo, shaSet] of byRepo) {
+    const clone = cloneDir(repo);
+    const allShas = [...shaSet];
+    if (!existsSync(clone)) initBareClone(clone, repo);
+    const missing = allShas.filter((sha) => !hasCommit(clone, sha));
+    if (!missing.length) continue;
+    console.log(`  fetching ${repo}: ${missing.map((s) => s.slice(0, 10)).join(", ")}`);
     try {
-      execFileSync("git", ["-C", clone, "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" });
+      execFileSync("git", ["-C", clone, "fetch", "--quiet", "--no-tags", "--depth=1", "origin", ...missing], { stdio: "inherit" });
     } catch {
-      console.log(`  fetching ${meta.repository}@${sha.slice(0, 10)}`);
-      execFileSync("git", ["-C", clone, "fetch", "--quiet", "--depth=1", "origin", sha], { stdio: "inherit" });
+      // Updating an existing shallow bare repo can hit Git's "shallow file has changed since we read it"; recreate cleanly.
+      console.log(`  retrying ${repo} in a fresh bare clone`);
+      rmSync(clone, { recursive: true, force: true });
+      initBareClone(clone, repo);
+      execFileSync("git", ["-C", clone, "fetch", "--quiet", "--no-tags", "--depth=1", "origin", ...allShas], { stdio: "inherit" });
     }
   }
-  return clone;
 }
 
 function renderPrompt(vars: Record<string, string | number>): string {
@@ -309,7 +335,7 @@ console.log(`${ids.length} case(s), ${jobs} at a time · work in ${workRoot}`);
 // and Claude runs stay read-only inside the skill repo.
 ensurePageBundle();
 console.log("preparing clones");
-for (const id of ids) prepareClone(readCaseMeta(id));
+prepareClones(ids.map(readCaseMeta));
 
 const skillCommit = currentSkillCommit();
 const queue = [...ids];

@@ -20,6 +20,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { countedFiles, excerpt, parseDiff, symbolCandidates } from "../../app/graph-kit.ts";
 import { analyzeChanges } from "../../app/lib/changes.ts";
 import { requireChromeLaunchAccess } from "../../app/lib/chrome-launch.ts";
+import { createModel } from "../../app/page/core.ts";
 import type { Pattern, PrGraph } from "../../app/pr-graph.ts";
 import { loadWork, validateGraph } from "../../app/validate.ts";
 import { caseIds, metadataProblems, pseudocodeOf, readCase } from "./cases.ts";
@@ -173,6 +174,79 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
     { pr: { files: codeWork.pr.files, checkout: null, headSha: codeWork.pr.headSha }, diff: codeWork.diff },
   );
   expect(Boolean(data.migration?.leftoversNote) && warnings.some((w) => w.includes("migration.leftovers: skipped")), "missing checkout surfaces leftoversNote and warns instead of reporting zero leftovers");
+}
+{
+  // Reachability & scope analysis for unwired new libraries, transitive library chains, wired libraries, and non-runtime PRs.
+  const basePr: PrGraph["pr"] = {
+    number: 1,
+    title: "t",
+    url: "https://github.com/o/r/pull/1",
+    author: "a",
+    state: "OPEN",
+    isDraft: false,
+    mergedAt: null,
+    baseRef: "main",
+    headSha: "a".repeat(40),
+    baseSha: "b".repeat(40),
+    additions: 10,
+    deletions: 0,
+    changedFiles: 2,
+    summary: "s",
+    pseudocode: "+new lib",
+  };
+  const mk = (nodes: PrGraph["nodes"], edges: PrGraph["edges"]): PrGraph => ({
+    pr: basePr,
+    concepts: [{ id: "backend", label: "Backend", description: "d" }],
+    nodes,
+    edges,
+    highlights: [],
+  });
+  const unwiredModel = createModel(
+    mk(
+      [
+        { id: "lib:new", parent: null, level: 0, kind: "library", label: "New Lib", status: "added", concepts: ["backend"], summary: "s" },
+        { id: "file:lib", parent: "lib:new", level: 2, kind: "file", label: "index.ts", status: "added", concepts: ["backend"], summary: "s", path: "libs/new/index.ts" },
+        { id: "lib:helper", parent: null, level: 0, kind: "library", label: "Helper Lib", status: "added", concepts: ["backend"], summary: "s" },
+        { id: "file:helper", parent: "lib:helper", level: 2, kind: "file", label: "h.ts", status: "added", concepts: ["backend"], summary: "s", path: "libs/helper/h.ts" },
+        { id: "svc:api", parent: null, level: 0, kind: "service", label: "API", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "file:test", parent: "svc:api", level: 2, kind: "test-file", label: "parity.test.ts", status: "added", concepts: ["backend"], summary: "s", path: "apps/api/parity.test.ts" },
+        { id: "file:pkg", parent: "svc:api", level: 2, kind: "config", label: "package.json", status: "modified", concepts: ["backend"], summary: "s", path: "apps/api/package.json" },
+      ],
+      [
+        { from: "file:lib", to: "file:helper", kind: "imports", status: "added", concepts: ["backend"], evidence: [] },
+        { from: "file:test", to: "file:lib", kind: "tests", status: "added", concepts: ["backend"], evidence: [] },
+        { from: "file:pkg", to: "lib:new", kind: "configures", status: "added", concepts: ["backend"], evidence: [] },
+      ],
+    ),
+  );
+  expect(unwiredModel.nodeUsage("lib:new").unwired && unwiredModel.nodeUsage("lib:helper").unwired, "added library chain with only test/config callers is marked unwired");
+  expect(unwiredModel.nodeUsage("svc:api").scopeTag === "tests & config only", "service with only test and config changes gets tests & config only tag");
+  expect(unwiredModel.prImpact().kind === "unwired-library" && unwiredModel.prImpact().headline === "No existing runtime paths changed", "PR adding only unwired libraries reports no existing runtime paths changed");
+
+  const wiredModel = createModel(
+    mk(
+      [
+        { id: "lib:new", parent: null, level: 0, kind: "library", label: "New Lib", status: "added", concepts: ["backend"], summary: "s" },
+        { id: "file:lib", parent: "lib:new", level: 2, kind: "file", label: "index.ts", status: "added", concepts: ["backend"], summary: "s", path: "libs/new/index.ts" },
+        { id: "svc:api", parent: null, level: 0, kind: "service", label: "API", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "file:route", parent: "svc:api", level: 2, kind: "file", label: "route.ts", status: "modified", concepts: ["backend"], summary: "s", path: "apps/api/route.ts" },
+      ],
+      [{ from: "file:route", to: "file:lib", kind: "imports", status: "added", concepts: ["backend"], evidence: [] }],
+    ),
+  );
+  expect(!wiredModel.nodeUsage("lib:new").unwired && wiredModel.nodeUsage("lib:new").usageTag === "used by API", "added library imported by runtime service code is wired");
+  expect(wiredModel.prImpact().kind === "runtime", "PR with runtime service caller reports normal runtime impact");
+
+  const docsOnlyModel = createModel(
+    mk(
+      [
+        { id: "svc:api", parent: null, level: 0, kind: "service", label: "API", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "file:doc", parent: "svc:api", level: 2, kind: "doc", label: "README.md", status: "modified", concepts: ["backend"], summary: "s", path: "apps/api/README.md" },
+      ],
+      [],
+    ),
+  );
+  expect(docsOnlyModel.prImpact().kind === "non-runtime", "PR changing only docs reports non-runtime impact");
 }
 
 // 3. renderer over fixtures

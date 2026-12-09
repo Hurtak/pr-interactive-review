@@ -1,0 +1,12 @@
+{
+  "caseId": "t3code-small-pin-favorite-environments",
+  "ranAt": "2026-12-09T11:41:12.868Z",
+  "skillCommit": "31fe6ece2682a8e22f21ab4a0ecc9d1c5a8b5579",
+  "model": "opus",
+  "effort": "high",
+  "subtype": "success",
+  "numTurns": 48,
+  "totalCostUsd": 4.302,
+  "durationSeconds": 764,
+  "verification": "github diff · boxes 6/29/96/64 · 65 edges · 5 concepts · 54 pseudocode blocks · 2454 KB"
+}

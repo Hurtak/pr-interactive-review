@@ -478,6 +478,7 @@ export type PsLabel = { text: string; path?: undefined; line?: undefined } | { p
 export interface PsBlock {
   node: string | null;
   concept?: string;
+  isPr?: boolean;
   rows: PsAnyRow[];
   code: boolean;
   path: string | null;
