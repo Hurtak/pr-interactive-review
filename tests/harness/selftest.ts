@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { countedFiles, excerpt, parseDiff, symbolCandidates } from "../../app/graph-kit.ts";
 import { analyzeChanges } from "../../app/lib/changes.ts";
+import { requireChromeLaunchAccess } from "../../app/lib/chrome-launch.ts";
 import type { Pattern, PrGraph } from "../../app/pr-graph.ts";
 import { loadWork, validateGraph } from "../../app/validate.ts";
 import { caseIds, metadataProblems, pseudocodeOf, readCase } from "./cases.ts";
@@ -179,6 +180,8 @@ const graphs = readdirSync(work)
   .filter((f) => f.endsWith(".json"))
   .map((f) => join(work, f))
   .filter((g) => !values.only || g.includes(values.only));
+const checkCode = !values.only || "code".includes(values.only);
+if (graphs.length > 0 || checkCode) requireChromeLaunchAccess();
 for (const g of graphs) {
   const name = g.split("/").pop()!.replace(/\.json$/, "");
   const page = join(work, `${name}.html`);
@@ -194,7 +197,7 @@ for (const g of graphs) {
 }
 
 // 4. the code fixture's Pseudocode blocks
-if (!values.only || "code".includes(values.only)) {
+if (checkCode) {
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ channel: "chrome" });
   try {
