@@ -888,6 +888,7 @@ body[data-psmax="1"] .psb { cursor: pointer; }
 .psb.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .psb.insel { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .psb-h { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 14px 6px; border-bottom: 1px solid var(--line); background: var(--paper-2); font: 650 12.5px var(--ui); color: var(--ink); }
+.psb-h:not(.path) { flex-wrap: wrap; row-gap: 4px; }
 .psb-h.path { align-items: baseline; gap: 0; font: 12px var(--mono); }
 .psb-st { flex: none; font: 800 12px/1 var(--mono); color: var(--x); }
 .psb-parent { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--muted); }
@@ -910,6 +911,7 @@ body[data-psmax="1"] .psb { cursor: pointer; }
 /* The directory gives way first and loses its start, so the folder next to the file name stays; the name shrinks only when it alone is wider than the card. */
 .psb-dir { color: var(--muted); min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .psb-t { flex: none; white-space: nowrap; font-weight: 650; }
+.psb-h:not(.path) .psb-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .psb-h.path .psb-t { max-width: calc(100% - 7ch); overflow: hidden; text-overflow: ellipsis; }
 .psb-ln { flex: none; color: var(--muted); }
 .psb-b { font: 12.5px/1.6 var(--mono); padding: 6px 0; }

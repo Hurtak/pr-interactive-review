@@ -222,7 +222,7 @@ For a PR that adds a standalone library or scaffolding with no production caller
 
 - Write code, not prose: calls, conditions, loops, data shapes, routes, tables, settings. Use the names in the code you read, and shorten a body to the line that matters.
 - A changed behaviour is a `-` line and the `+` line that replaces it. Keep only the context lines that place them. Code that moves and keeps its behaviour is context; mark only what changed.
-- Never fabricate a runtime flow when no runtime path changed. If a new library or module has no production callers yet, lead with `+new library <name> (no runtime callers yet)` (or `(tests & build only)`). If a modified service only gained tests or manifest entries, lead with ` runtime: unchanged` before the test or config lines. Keep definitions, test assertions and build/deploy steps in separate sections.
+- Never fabricate a runtime flow when no runtime path changed. If a new library or module has no production callers yet, lead with `+new library <name> (no runtime callers yet)` (or `(tests & build only)`). If a modified service or module has no changed production source files (only tests, manifests, translations/config, or docs — not production code such as migrations or init logic), lead with ` runtime: unchanged` before those lines. Keep definitions, test assertions and build/deploy steps in separate sections.
 - A repeated mechanical edit is one representative `-`/`+` pair, not a line per file.
 - Put no commentary, explanations or file names as labels in the lines, except brief scope/wiring headers like `+new library <name> (no runtime callers yet)` or ` <service> runtime: unchanged` needed to make reachability clear. Paths that are code, such as an import specifier or a runtime path, stay.
 - Each level states the change at its own grain: the PR's block names the flows (or standalone additions and whether runtime paths changed), a module's block its functions and their conditions. Do not repeat a coarser block line for line.
@@ -232,7 +232,7 @@ Where to write it:
 
 - `pr.pseudocode`: the whole PR — its changed runtime entry points and main flow before → after, or, when no existing runtime path changed, the standalone library/scaffolding added (stating that it has no runtime callers yet) separated from test and build wiring.
 - Every concept: the change seen through it (for "UI", what a person sees and does).
-- Every changed level-0 and level-1 box: the change inside it (stating ` runtime: unchanged` when a service only changed tests or manifests, and `(no runtime callers yet)` on a new unused library).
+- Every changed level-0 and level-1 box: the change inside it (stating ` runtime: unchanged` only when no production source files changed in that box, and `(no runtime callers yet)` on a new unused library).
 - Level-2 files a reviewer must read, when their code is long or does not explain itself. Other files show their code at Files. Skip short or mechanical files, and a file that is its module's only file: the module's block already says it.
 - Never level 3: Code shows each symbol's `code` excerpt, so give the symbols that matter one.
 

@@ -5601,6 +5601,8 @@ const MODE_BY_KEY: Record<string, Mode> = {
     psCache.set(key, out);
     return out;
   }
+  // Tooling dotfiles and root/package config files that agents sometimes classify as `kind: "file"` inside a new library.
+  const PS_CONFIG_PATH = /(?:^|\/)(?:\.[^/]+|[^/]+\.config\.[cm]?[jt]s|tsconfig(?:\.[^/]+)?\.json|package\.json|Dockerfile(?:\.[^/]+)?|Makefile)$/i;
   /** Scope badge for a concept block when every changed file matching it is non-runtime or in an unwired new library. */
   function psConceptTag(cid: string): { text: string; warn: boolean } | null {
     const files = [...model.nodes.values()].filter((n) => n.level === 2 && !n.synthetic && n.status !== "unchanged" && model.nodeMatches(n, cid));
@@ -5618,16 +5620,12 @@ const MODE_BY_KEY: Record<string, Mode> = {
       else if (f.kind === "config") hasConfig = true;
       else if (f.kind === "doc") hasDocs = true;
       else if (root?.kind === "infra") hasInfra = true;
-      else if (ru?.unwired) hasUnwiredCode = true;
-      else hasLiveCode = true;
+      else if (ru?.unwired) {
+        if (f.path && PS_CONFIG_PATH.test(f.path)) hasConfig = true;
+        else hasUnwiredCode = true;
+      } else hasLiveCode = true;
     }
     if (hasLiveCode) return null;
-    if (cid === "infra" && (hasConfig || hasInfra)) {
-      const parts: string[] = [];
-      if (hasConfig) parts.push("config");
-      if (hasInfra) parts.push("build");
-      return { text: `${parts.join(" & ")} only`, warn: false };
-    }
     if (hasUnwiredCode) return { text: "new library · no runtime callers", warn: true };
     const parts: string[] = [];
     if (hasTests) parts.push("tests");
@@ -5654,7 +5652,9 @@ const MODE_BY_KEY: Record<string, Mode> = {
             : u.scopeTag
               ? u.scopeTag
               : r.status === "added"
-                ? `new ${kindLabel(r.kind)}`
+                ? u.usageTag
+                  ? `new ${kindLabel(r.kind)} · ${u.usageTag}`
+                  : `new ${kindLabel(r.kind)}`
                 : u.usageTag || P.fmtLines(r.linesTotal);
           const tipParts = [`${ST[r.status].label} ${kindLabel(r.kind)}`];
           const fl = P.fmtLines(r.linesTotal);

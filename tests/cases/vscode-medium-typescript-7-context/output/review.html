@@ -888,6 +888,7 @@ body[data-psmax="1"] .psb { cursor: pointer; }
 .psb.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .psb.insel { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .psb-h { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 14px 6px; border-bottom: 1px solid var(--line); background: var(--paper-2); font: 650 12.5px var(--ui); color: var(--ink); }
+.psb-h:not(.path) { flex-wrap: wrap; row-gap: 4px; }
 .psb-h.path { align-items: baseline; gap: 0; font: 12px var(--mono); }
 .psb-st { flex: none; font: 800 12px/1 var(--mono); color: var(--x); }
 .psb-parent { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--muted); }
@@ -910,6 +911,7 @@ body[data-psmax="1"] .psb { cursor: pointer; }
 /* The directory gives way first and loses its start, so the folder next to the file name stays; the name shrinks only when it alone is wider than the card. */
 .psb-dir { color: var(--muted); min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .psb-t { flex: none; white-space: nowrap; font-weight: 650; }
+.psb-h:not(.path) .psb-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .psb-h.path .psb-t { max-width: calc(100% - 7ch); overflow: hidden; text-overflow: ellipsis; }
 .psb-ln { flex: none; color: var(--muted); }
 .psb-b { font: 12.5px/1.6 var(--mono); padding: 6px 0; }
@@ -8029,6 +8031,15 @@ module.exports = browser_default;
 				primaryConcept: null
 			});
 		});
+		for (const n of nodes.values()) {
+			const seen = /* @__PURE__ */ new Set([n.id]);
+			let p = n.parent ? nodes.get(n.parent) ?? null : null;
+			while (p && !seen.has(p.id)) {
+				seen.add(p.id);
+				p = p.parent ? nodes.get(p.parent) ?? null : null;
+			}
+			if (p) n.parent = null;
+		}
 		for (const n of nodes.values()) if (n.parent && nodes.has(n.parent)) nodes.get(n.parent).children.push(n);
 		const roots = [...nodes.values()].filter((n) => !n.parent || !nodes.has(n.parent));
 		for (const n of nodes.values()) {
@@ -8527,6 +8538,7 @@ module.exports = browser_default;
 				else if (mix.code === 0 && mix.tests + mix.config + mix.docs > 0) scopeTag = onlyBucketLabel(mix);
 			}
 			let runtimeCallers = [];
+			let unwiredCallers = [];
 			let testCallers = [];
 			let buildCallers = [];
 			let unwired = false;
@@ -8535,22 +8547,22 @@ module.exports = browser_default;
 			if (n && n.level === 0 && !n.synthetic) {
 				const rc = rootCallers.get(n.id);
 				if (rc) {
-					runtimeCallers = [...rc.runtime].map(labelForId);
+					runtimeCallers = [...rc.runtime].filter((cid) => liveRoots.has(cid)).map(labelForId);
+					unwiredCallers = [...rc.runtime].filter((cid) => !liveRoots.has(cid)).map(labelForId);
 					testCallers = [...rc.tests].map(labelForId);
 					buildCallers = [...rc.build].map(labelForId);
 					if (n.kind === "library" && n.status === "added" && !liveRoots.has(n.id)) {
 						unwired = true;
 						const parts = [];
-						if (runtimeCallers.length) parts.push(`unwired library (${runtimeCallers.join(", ")})`);
+						if (unwiredCallers.length) parts.push(`unwired library (${unwiredCallers.join(", ")})`);
 						if (testCallers.length) parts.push(`tests (${testCallers.join(", ")})`);
 						if (buildCallers.length) parts.push(`build/config (${buildCallers.join(", ")})`);
 						usageTag = "no runtime callers";
 						usageDetail = parts.length ? `Referenced only by ${joinAnd(parts)}.` : "Not referenced anywhere outside this library.";
 					} else if (n.kind === "library") {
-						const liveCallers = [...rc.runtime].filter((cid) => liveRoots.has(cid)).map(labelForId);
-						if (liveCallers.length) {
-							usageTag = liveCallers.length <= 2 ? `used by ${liveCallers.join(", ")}` : `used by ${liveCallers.length} areas`;
-							usageDetail = `Runtime callers: ${liveCallers.join(", ")}.`;
+						if (runtimeCallers.length) {
+							usageTag = runtimeCallers.length <= 2 ? `used by ${runtimeCallers.join(", ")}` : `used by ${runtimeCallers.length} areas`;
+							usageDetail = `Runtime callers: ${runtimeCallers.join(", ")}.`;
 						}
 					}
 				}
@@ -8559,6 +8571,7 @@ module.exports = browser_default;
 				files: mix,
 				scopeTag,
 				runtimeCallers,
+				unwiredCallers,
 				testCallers,
 				buildCallers,
 				unwired,
@@ -8578,13 +8591,14 @@ module.exports = browser_default;
 			const wiredLibraries = [];
 			for (const r of changedRoots) {
 				const u = nodeUsage(r.id);
-				totalChangedFiles += u.files.code + u.files.tests + u.files.config + u.files.docs;
+				const rootFiles = u.files.code + u.files.tests + u.files.config + u.files.docs;
+				totalChangedFiles += rootFiles;
 				if (u.unwired) unwiredLibraries.push(r);
 				else if (r.kind === "library") {
 					if (u.files.code > 0) wiredLibraries.push(r);
-				} else if (r.kind !== "infra" && u.files.code > 0) changedRuntimeRoots.push(r);
+				} else if (r.kind !== "infra" && (u.files.code > 0 || rootFiles === 0)) changedRuntimeRoots.push(r);
 			}
-			if (totalChangedFiles === 0) {
+			if (totalChangedFiles === 0 && changedRuntimeRoots.length === 0 && unwiredLibraries.length === 0) {
 				impactCache = {
 					kind: "runtime",
 					headline: null,
@@ -8614,7 +8628,11 @@ module.exports = browser_default;
 				const anyTests = changedRoots.some((r) => nodeUsage(r.id).files.tests > 0);
 				const anyConfig = changedRoots.some((r) => nodeUsage(r.id).files.config > 0);
 				const anyDocs = changedRoots.some((r) => nodeUsage(r.id).files.docs > 0);
-				const anyInfra = changedRoots.some((r) => r.kind === "infra");
+				const anyInfra = changedRoots.some((r) => {
+					if (r.kind !== "infra") return false;
+					const f = nodeUsage(r.id).files;
+					return f.code > 0 || f.tests + f.config + f.docs === 0;
+				});
 				if (anyTests) kinds.push("tests");
 				if (anyConfig) kinds.push("config");
 				if (anyDocs) kinds.push("docs");
@@ -8622,7 +8640,7 @@ module.exports = browser_default;
 				impactCache = {
 					kind: "non-runtime",
 					headline: "No runtime code changed",
-					detail: kinds.length ? `Only ${joinAnd(kinds)} files changed in this PR.` : "No production source files changed in this PR.",
+					detail: kinds.length ? `Only ${joinAnd(kinds)} changed in this PR.` : "No production source files changed in this PR.",
 					unwiredLibraries: []
 				};
 				return impactCache;
@@ -15113,6 +15131,7 @@ module.exports = browser_default;
 		psCache.set(key, out);
 		return out;
 	}
+	var PS_CONFIG_PATH = /(?:^|\/)(?:\.[^/]+|[^/]+\.config\.[cm]?[jt]s|tsconfig(?:\.[^/]+)?\.json|package\.json|Dockerfile(?:\.[^/]+)?|Makefile)$/i;
 	/** Scope badge for a concept block when every changed file matching it is non-runtime or in an unwired new library. */
 	function psConceptTag(cid) {
 		const files = [...model.nodes.values()].filter((n) => n.level === 2 && !n.synthetic && n.status !== "unchanged" && model.nodeMatches(n, cid));
@@ -15130,19 +15149,12 @@ module.exports = browser_default;
 			else if (f.kind === "config") hasConfig = true;
 			else if (f.kind === "doc") hasDocs = true;
 			else if (root?.kind === "infra") hasInfra = true;
-			else if (ru?.unwired) hasUnwiredCode = true;
-			else hasLiveCode = true;
+			else if (ru?.unwired) {
+				if (f.path && PS_CONFIG_PATH.test(f.path)) hasConfig = true;
+				else hasUnwiredCode = true;
+			} else hasLiveCode = true;
 		}
 		if (hasLiveCode) return null;
-		if (cid === "infra" && (hasConfig || hasInfra)) {
-			const parts = [];
-			if (hasConfig) parts.push("config");
-			if (hasInfra) parts.push("build");
-			return {
-				text: `${parts.join(" & ")} only`,
-				warn: false
-			};
-		}
 		if (hasUnwiredCode) return {
 			text: "new library · no runtime callers",
 			warn: true
@@ -15167,7 +15179,7 @@ module.exports = browser_default;
 		if (roots.length) {
 			const pills = roots.map((r) => {
 				const u = model.nodeUsage(r.id);
-				const note = u.unwired ? "new library · no runtime callers" : u.scopeTag ? u.scopeTag : r.status === "added" ? `new ${kindLabel(r.kind)}` : u.usageTag || P.fmtLines(r.linesTotal);
+				const note = u.unwired ? "new library · no runtime callers" : u.scopeTag ? u.scopeTag : r.status === "added" ? u.usageTag ? `new ${kindLabel(r.kind)} · ${u.usageTag}` : `new ${kindLabel(r.kind)}` : u.usageTag || P.fmtLines(r.linesTotal);
 				const tipParts = [`${ST[r.status].label} ${kindLabel(r.kind)}`];
 				const fl = P.fmtLines(r.linesTotal);
 				if (fl) tipParts.push(fl);

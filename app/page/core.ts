@@ -134,6 +134,7 @@ export interface NodeUsage {
   files: ChangedFileMix;
   scopeTag: string | null;
   runtimeCallers: string[];
+  unwiredCallers: string[];
   testCallers: string[];
   buildCallers: string[];
   unwired: boolean;
@@ -379,6 +380,16 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
         primaryConcept: null,
       });
     });
+  // Break any parent cycles before wiring children/ancestors so malformed graphs never loop in rollups.
+  for (const n of nodes.values()) {
+    const seen = new Set<string>([n.id]);
+    let p = n.parent ? nodes.get(n.parent) ?? null : null;
+    while (p && !seen.has(p.id)) {
+      seen.add(p.id);
+      p = p.parent ? nodes.get(p.parent) ?? null : null;
+    }
+    if (p) n.parent = null;
+  }
   for (const n of nodes.values()) {
     if (n.parent && nodes.has(n.parent)) nodes.get(n.parent)!.children.push(n);
   }
@@ -912,6 +923,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     }
 
     let runtimeCallers: string[] = [];
+    let unwiredCallers: string[] = [];
     let testCallers: string[] = [];
     let buildCallers: string[] = [];
     let unwired = false;
@@ -921,28 +933,28 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     if (n && n.level === 0 && !n.synthetic) {
       const rc = rootCallers.get(n.id);
       if (rc) {
-        runtimeCallers = [...rc.runtime].map(labelForId);
+        runtimeCallers = [...rc.runtime].filter((cid) => liveRoots.has(cid)).map(labelForId);
+        unwiredCallers = [...rc.runtime].filter((cid) => !liveRoots.has(cid)).map(labelForId);
         testCallers = [...rc.tests].map(labelForId);
         buildCallers = [...rc.build].map(labelForId);
         if (n.kind === "library" && n.status === "added" && !liveRoots.has(n.id)) {
           unwired = true;
           const parts: string[] = [];
-          if (runtimeCallers.length) parts.push(`unwired library (${runtimeCallers.join(", ")})`);
+          if (unwiredCallers.length) parts.push(`unwired library (${unwiredCallers.join(", ")})`);
           if (testCallers.length) parts.push(`tests (${testCallers.join(", ")})`);
           if (buildCallers.length) parts.push(`build/config (${buildCallers.join(", ")})`);
           usageTag = "no runtime callers";
           usageDetail = parts.length ? `Referenced only by ${joinAnd(parts)}.` : "Not referenced anywhere outside this library.";
         } else if (n.kind === "library") {
-          const liveCallers = [...rc.runtime].filter((cid) => liveRoots.has(cid)).map(labelForId);
-          if (liveCallers.length) {
-            usageTag = liveCallers.length <= 2 ? `used by ${liveCallers.join(", ")}` : `used by ${liveCallers.length} areas`;
-            usageDetail = `Runtime callers: ${liveCallers.join(", ")}.`;
+          if (runtimeCallers.length) {
+            usageTag = runtimeCallers.length <= 2 ? `used by ${runtimeCallers.join(", ")}` : `used by ${runtimeCallers.length} areas`;
+            usageDetail = `Runtime callers: ${runtimeCallers.join(", ")}.`;
           }
         }
       }
     }
 
-    const res: NodeUsage = { files: mix, scopeTag, runtimeCallers, testCallers, buildCallers, unwired, usageTag, usageDetail };
+    const res: NodeUsage = { files: mix, scopeTag, runtimeCallers, unwiredCallers, testCallers, buildCallers, unwired, usageTag, usageDetail };
     usageCache.set(id, res);
     return res;
   }
@@ -957,15 +969,17 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     const wiredLibraries: ModelNode[] = [];
     for (const r of changedRoots) {
       const u = nodeUsage(r.id);
-      totalChangedFiles += u.files.code + u.files.tests + u.files.config + u.files.docs;
+      const rootFiles = u.files.code + u.files.tests + u.files.config + u.files.docs;
+      totalChangedFiles += rootFiles;
       if (u.unwired) unwiredLibraries.push(r);
       else if (r.kind === "library") {
         if (u.files.code > 0) wiredLibraries.push(r);
-      } else if (r.kind !== "infra" && u.files.code > 0) {
+      } else if (r.kind !== "infra" && (u.files.code > 0 || rootFiles === 0)) {
+        // Count changed code files, as well as file-less runtime roots (e.g. modified database/storage/queue boxes).
         changedRuntimeRoots.push(r);
       }
     }
-    if (totalChangedFiles === 0) {
+    if (totalChangedFiles === 0 && changedRuntimeRoots.length === 0 && unwiredLibraries.length === 0) {
       impactCache = { kind: "runtime", headline: null, detail: null, unwiredLibraries: [] };
       return impactCache;
     }
@@ -991,7 +1005,11 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
       const anyTests = changedRoots.some((r) => nodeUsage(r.id).files.tests > 0);
       const anyConfig = changedRoots.some((r) => nodeUsage(r.id).files.config > 0);
       const anyDocs = changedRoots.some((r) => nodeUsage(r.id).files.docs > 0);
-      const anyInfra = changedRoots.some((r) => r.kind === "infra");
+      const anyInfra = changedRoots.some((r) => {
+        if (r.kind !== "infra") return false;
+        const f = nodeUsage(r.id).files;
+        return f.code > 0 || f.tests + f.config + f.docs === 0;
+      });
       if (anyTests) kinds.push("tests");
       if (anyConfig) kinds.push("config");
       if (anyDocs) kinds.push("docs");
@@ -999,7 +1017,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
       impactCache = {
         kind: "non-runtime",
         headline: "No runtime code changed",
-        detail: kinds.length ? `Only ${joinAnd(kinds)} files changed in this PR.` : "No production source files changed in this PR.",
+        detail: kinds.length ? `Only ${joinAnd(kinds)} changed in this PR.` : "No production source files changed in this PR.",
         unwiredLibraries: [],
       };
       return impactCache;

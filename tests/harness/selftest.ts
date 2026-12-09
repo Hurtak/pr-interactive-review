@@ -12,7 +12,7 @@
 //      metadata/graph.json, metadata/changes.json and metadata/pseudocode.json
 // Usage: node tests/harness/selftest.ts [--only <name substring>]
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -220,6 +220,10 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
     ),
   );
   expect(unwiredModel.nodeUsage("lib:new").unwired && unwiredModel.nodeUsage("lib:helper").unwired, "added library chain with only test/config callers is marked unwired");
+  expect(
+    unwiredModel.nodeUsage("lib:helper").runtimeCallers.length === 0 && unwiredModel.nodeUsage("lib:helper").unwiredCallers.includes("New Lib"),
+    "unwired library callers stay out of runtimeCallers and are tracked in unwiredCallers",
+  );
   expect(unwiredModel.nodeUsage("svc:api").scopeTag === "tests & config only", "service with only test and config changes gets tests & config only tag");
   expect(unwiredModel.prImpact().kind === "unwired-library" && unwiredModel.prImpact().headline === "No existing runtime paths changed", "PR adding only unwired libraries reports no existing runtime paths changed");
 
@@ -228,13 +232,22 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
       [
         { id: "lib:new", parent: null, level: 0, kind: "library", label: "New Lib", status: "added", concepts: ["backend"], summary: "s" },
         { id: "file:lib", parent: "lib:new", level: 2, kind: "file", label: "index.ts", status: "added", concepts: ["backend"], summary: "s", path: "libs/new/index.ts" },
+        { id: "lib:dead", parent: null, level: 0, kind: "library", label: "Dead Lib", status: "added", concepts: ["backend"], summary: "s" },
+        { id: "file:dead", parent: "lib:dead", level: 2, kind: "file", label: "d.ts", status: "added", concepts: ["backend"], summary: "s", path: "libs/dead/d.ts" },
         { id: "svc:api", parent: null, level: 0, kind: "service", label: "API", status: "modified", concepts: ["backend"], summary: "s" },
         { id: "file:route", parent: "svc:api", level: 2, kind: "file", label: "route.ts", status: "modified", concepts: ["backend"], summary: "s", path: "apps/api/route.ts" },
       ],
-      [{ from: "file:route", to: "file:lib", kind: "imports", status: "added", concepts: ["backend"], evidence: [] }],
+      [
+        { from: "file:route", to: "file:lib", kind: "imports", status: "added", concepts: ["backend"], evidence: [] },
+        { from: "file:dead", to: "file:lib", kind: "imports", status: "added", concepts: ["backend"], evidence: [] },
+      ],
     ),
   );
-  expect(!wiredModel.nodeUsage("lib:new").unwired && wiredModel.nodeUsage("lib:new").usageTag === "used by API", "added library imported by runtime service code is wired");
+  const wiredUsage = wiredModel.nodeUsage("lib:new");
+  expect(
+    !wiredUsage.unwired && wiredUsage.usageTag === "used by API" && isDeepStrictEqual(wiredUsage.runtimeCallers, ["API"]) && isDeepStrictEqual(wiredUsage.unwiredCallers, ["Dead Lib"]),
+    "added library imported by runtime service code is wired and excludes unwired libraries from runtimeCallers",
+  );
   expect(wiredModel.prImpact().kind === "runtime", "PR with runtime service caller reports normal runtime impact");
 
   const docsOnlyModel = createModel(
@@ -246,7 +259,46 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
       [],
     ),
   );
-  expect(docsOnlyModel.prImpact().kind === "non-runtime", "PR changing only docs reports non-runtime impact");
+  expect(docsOnlyModel.prImpact().kind === "non-runtime" && docsOnlyModel.prImpact().detail === "Only docs changed in this PR.", "PR changing only docs reports non-runtime impact with clean grammar");
+
+  const infraConfigOnlyModel = createModel(
+    mk(
+      [
+        { id: "infra:root", parent: null, level: 0, kind: "infra", label: "Root", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "file:lock", parent: "infra:root", level: 2, kind: "config", label: "pnpm-lock.yaml", status: "modified", concepts: ["backend"], summary: "s", path: "pnpm-lock.yaml" },
+      ],
+      [],
+    ),
+  );
+  expect(
+    infraConfigOnlyModel.prImpact().kind === "non-runtime" && infraConfigOnlyModel.prImpact().detail === "Only config changed in this PR.",
+    "config-only infra root does not redundantly add infra/build to impact detail",
+  );
+
+  const storagePlusTestModel = createModel(
+    mk(
+      [
+        { id: "store:catalog", parent: null, level: 0, kind: "storage", label: "Catalog", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "svc:api", parent: null, level: 0, kind: "service", label: "API", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "file:test", parent: "svc:api", level: 2, kind: "test-file", label: "t.test.ts", status: "modified", concepts: ["backend"], summary: "s", path: "apps/api/t.test.ts" },
+      ],
+      [],
+    ),
+  );
+  expect(storagePlusTestModel.prImpact().kind === "runtime", "file-less modified storage root is treated as a changed runtime root");
+
+  // Parent cycle must report a validation error instead of hanging in createModel().
+  const cyclic = mk(
+    [
+      { id: "svc:a", parent: "svc:b", level: 0, kind: "service", label: "A", status: "modified", concepts: ["backend"], summary: "s" },
+      { id: "svc:b", parent: "svc:a", level: 0, kind: "service", label: "B", status: "modified", concepts: ["backend"], summary: "s" },
+    ],
+    [],
+  );
+  const cyclicRes = validateGraph(cyclic);
+  expect(cyclicRes.errors.some((e) => e.includes("parent cycle")) && cyclicRes.impact === undefined, "validateGraph reports parent cycle errors without hanging");
+  const cyclicModel = createModel(cyclic);
+  expect(cyclicModel.roots.length === 1 && Boolean(cyclicModel.node("svc:a")) && Boolean(cyclicModel.node("svc:b")), "createModel breaks parent cycles and terminates cleanly");
 }
 
 // 3. renderer over fixtures
@@ -255,7 +307,8 @@ const graphs = readdirSync(work)
   .map((f) => join(work, f))
   .filter((g) => !values.only || g.includes(values.only));
 const checkCode = !values.only || "code".includes(values.only);
-if (graphs.length > 0 || checkCode) requireChromeLaunchAccess();
+const checkUnwiredDom = !values.only || "unwired".includes(values.only) || "pseudo".includes(values.only);
+if (graphs.length > 0 || checkCode || checkUnwiredDom) requireChromeLaunchAccess();
 for (const g of graphs) {
   const name = g.split("/").pop()!.replace(/\.json$/, "");
   const page = join(work, `${name}.html`);
@@ -270,43 +323,159 @@ for (const g of graphs) {
   }
 }
 
-// 4. the code fixture's Pseudocode blocks
-if (checkCode) {
+// 4. browser DOM assertions for Pseudocode (code fixture + unwired-library reachability UI)
+if (checkCode || checkUnwiredDom) {
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const at = async (hash: string) => {
-      await page.goto(`${pathToFileURL(join(work, "code.html")).href}#${hash}`);
-      await page.waitForFunction(() => document.body.dataset.ready);
-      return page.evaluate(() => {
-        const blocks: Record<string, { line: string; rows: string[] }[]> = {};
-        for (const f of document.querySelectorAll<HTMLElement>(".psb[data-psn]")) {
-          const key = f.dataset.psn!;
-          (blocks[key] ??= []).push({
-            line: f.querySelector(".psb-ln")?.textContent ?? "",
-            rows: [...f.querySelectorAll(".pr")].map(
-              (r) => `${r.querySelector(".pn")?.textContent ?? ""}|${r.classList.contains("fold") ? "fold " : ""}${r.querySelector(".pt")?.textContent ?? r.textContent?.trim() ?? ""}`,
-            ),
-          });
-        }
-        const indented = [...document.querySelectorAll(".pt")].filter((el) => /^\s+\S/.test(el.textContent ?? "")).length;
-        return { blocks, indented };
-      });
-    };
-    const text = (b?: { line: string; rows: string[] }[]): string => (b ?? []).flatMap((x) => x.rows).join("\n");
-    const filesRes = await at("v=pseudo&d=2");
-    const app = text(filesRes.blocks["file:app"]);
-    expect(app.includes("|fold ⋯6 changed lines folded") && !app.includes("|  c,"), "Files: imports spread over lines without semicolons fold, and the fold counts them");
-    expect(text(filesRes.blocks["file:tool"]).startsWith("|fold ⋯4 changed lines folded\n5|def main():") && filesRes.blocks["file:tool"][0].line === ":5", "Files: an added Python file starts at its first code, its head folded");
-    expect(text(filesRes.blocks["file:notes"]).startsWith("1|# Notes"), 'Files: a Markdown title is text, not a "#" comment');
-    expect(filesRes.indented === 0, "Files: indentation is padding, not leading spaces");
-    const code = await at("v=pseudo&d=3");
-    expect(code.blocks["sym:dup#two"]?.[0].line === ":41" && text(code.blocks["sym:dup#two"]).includes("41|return value + 1;"), "Code: an excerpt found in two hunks shows the one its header names");
-    const limit = text(code.blocks["sym:app#limit"]);
-    expect(limit.includes("|const LIMIT = 10") && limit.includes("27|const LIMIT = 20") && !/No newline/.test(limit), 'Code: an excerpt with a "\\ No newline" marker is found');
-    expect(text(code.blocks["file:app"]).includes("28|export { LIMIT }"), "Code: a change outside the file's symbols shows under the file");
-    expect(!code.blocks["sym:lock#leftpad"] && !code.blocks["file:lock"], "Code: a generated file shows no code, its symbols' excerpts included");
+    if (checkCode) {
+      const at = async (hash: string) => {
+        await page.goto(`${pathToFileURL(join(work, "code.html")).href}#${hash}`);
+        await page.waitForFunction(() => document.body.dataset.ready);
+        return page.evaluate(() => {
+          const blocks: Record<string, { line: string; rows: string[] }[]> = {};
+          for (const f of document.querySelectorAll<HTMLElement>(".psb[data-psn]")) {
+            const key = f.dataset.psn!;
+            (blocks[key] ??= []).push({
+              line: f.querySelector(".psb-ln")?.textContent ?? "",
+              rows: [...f.querySelectorAll(".pr")].map(
+                (r) => `${r.querySelector(".pn")?.textContent ?? ""}|${r.classList.contains("fold") ? "fold " : ""}${r.querySelector(".pt")?.textContent ?? r.textContent?.trim() ?? ""}`,
+              ),
+            });
+          }
+          const indented = [...document.querySelectorAll(".pt")].filter((el) => /^\s+\S/.test(el.textContent ?? "")).length;
+          return { blocks, indented };
+        });
+      };
+      const text = (b?: { line: string; rows: string[] }[]): string => (b ?? []).flatMap((x) => x.rows).join("\n");
+      const filesRes = await at("v=pseudo&d=2");
+      const app = text(filesRes.blocks["file:app"]);
+      expect(app.includes("|fold ⋯6 changed lines folded") && !app.includes("|  c,"), "Files: imports spread over lines without semicolons fold, and the fold counts them");
+      expect(text(filesRes.blocks["file:tool"]).startsWith("|fold ⋯4 changed lines folded\n5|def main():") && filesRes.blocks["file:tool"][0].line === ":5", "Files: an added Python file starts at its first code, its head folded");
+      expect(text(filesRes.blocks["file:notes"]).startsWith("1|# Notes"), 'Files: a Markdown title is text, not a "#" comment');
+      expect(filesRes.indented === 0, "Files: indentation is padding, not leading spaces");
+      const code = await at("v=pseudo&d=3");
+      expect(code.blocks["sym:dup#two"]?.[0].line === ":41" && text(code.blocks["sym:dup#two"]).includes("41|return value + 1;"), "Code: an excerpt found in two hunks shows the one its header names");
+      const limit = text(code.blocks["sym:app#limit"]);
+      expect(limit.includes("|const LIMIT = 10") && limit.includes("27|const LIMIT = 20") && !/No newline/.test(limit), 'Code: an excerpt with a "\\ No newline" marker is found');
+      expect(text(code.blocks["file:app"]).includes("28|export { LIMIT }"), "Code: a change outside the file's symbols shows under the file");
+      expect(!code.blocks["sym:lock#leftpad"] && !code.blocks["file:lock"], "Code: a generated file shows no code, its symbols' excerpts included");
+    }
+    if (checkUnwiredDom) {
+      const unwiredGraphPath = join(work, "unwired-dom.json");
+      const unwiredPagePath = join(work, "unwired-dom.html");
+      const unwiredGraph: PrGraph = {
+        pr: {
+          number: 6014,
+          title: "Add standalone analysis model",
+          url: "https://github.com/o/r/pull/6014",
+          author: "a",
+          state: "OPEN",
+          isDraft: false,
+          mergedAt: null,
+          baseRef: "main",
+          headSha: "a".repeat(40),
+          baseSha: "b".repeat(40),
+          additions: 120,
+          deletions: 0,
+          changedFiles: 4,
+          summary: "Adds Analysis Model library without wiring production callers yet.",
+          pseudocode: "+new library Analysis Model (no runtime callers yet)\n+  FactKey(fact, subject)\n TS API runtime: unchanged\n+  test: assert parity",
+        },
+        concepts: [
+          { id: "backend", label: "Backend", description: "Analysis model", pseudocode: "+new library Analysis Model\n+  FactKey" },
+          { id: "tooling", label: "Tooling", description: "Package tooling", pseudocode: "+.prettierrc.mjs\n+package.json workspace entry" },
+        ],
+        nodes: [
+          { id: "lib:analysis", parent: null, level: 0, kind: "library", label: "Analysis Model", status: "added", concepts: ["backend"], summary: "Standalone library.", pseudocode: "+new library Analysis Model (no runtime callers yet)\n+  FactKey" },
+          { id: "file:src", parent: "lib:analysis", level: 2, kind: "file", label: "factKey.ts", status: "added", concepts: ["backend"], summary: "Key type.", path: "libs/analysis/src/factKey.ts", lines: { added: 80, removed: 0 } },
+          { id: "file:prettier", parent: "lib:analysis", level: 2, kind: "file", label: ".prettierrc.mjs", status: "added", concepts: ["tooling"], summary: "Formatter config.", path: "libs/analysis/.prettierrc.mjs", lines: { added: 10, removed: 0 } },
+          { id: "svc:api", parent: null, level: 0, kind: "service", label: "TS API", status: "modified", concepts: ["backend", "tooling"], summary: "Parity test and manifest only.", pseudocode: " runtime: unchanged\n+parity test + package.json" },
+          { id: "file:test", parent: "svc:api", level: 2, kind: "test-file", label: "parity.test.ts", status: "added", concepts: ["backend"], summary: "Parity test.", path: "apps/api/parity.test.ts", lines: { added: 25, removed: 0 } },
+          { id: "file:pkg", parent: "svc:api", level: 2, kind: "config", label: "package.json", status: "modified", concepts: ["tooling"], summary: "Workspace dep.", path: "apps/api/package.json", lines: { added: 5, removed: 0 } },
+        ],
+        edges: [
+          { from: "file:test", to: "file:src", kind: "tests", status: "added", concepts: ["backend"], evidence: [] },
+          { from: "file:pkg", to: "lib:analysis", kind: "configures", status: "added", concepts: ["tooling"], evidence: [] },
+        ],
+        highlights: [{ title: "Standalone library", description: "No runtime callers yet.", nodeIds: ["lib:analysis"], evidence: [] }],
+      };
+      writeFileSync(unwiredGraphPath, JSON.stringify(unwiredGraph));
+      execFileSync(process.execPath, [join(here, "render.ts"), unwiredGraphPath, unwiredPagePath]);
+      const openAt = async (hash: string) => {
+        await page.goto(`${pathToFileURL(unwiredPagePath).href}#${hash}`);
+        await page.waitForFunction(() => document.body.dataset.ready);
+      };
+
+      await openAt("v=pseudo&d=-2");
+      const prDom = await page.evaluate(() => ({
+        impact: document.querySelector(".psb-impact")?.textContent?.trim() ?? "",
+        pills: [...document.querySelectorAll<HTMLElement>(".psb-scope .ps-pill")].map((el) => ({
+          warn: el.classList.contains("warn"),
+          text: el.textContent?.trim() ?? "",
+        })),
+      }));
+      expect(
+        prDom.impact.includes("No existing runtime paths changed") && prDom.impact.includes("Analysis Model"),
+        "Pseudocode PR DOM: renders amber impact callout for unwired-library PR",
+      );
+      expect(
+        prDom.pills.some((p) => p.warn && p.text.includes("Analysis Model") && p.text.includes("new library · no runtime callers")) &&
+          prDom.pills.some((p) => !p.warn && p.text.includes("TS API") && p.text.includes("tests & config only")),
+        "Pseudocode PR DOM: renders scope pills distinguishing unwired library from tests & config only service",
+      );
+
+      await openAt("v=pseudo&d=-1");
+      const conceptTags = await page.evaluate(() =>
+        Object.fromEntries(
+          [...document.querySelectorAll<HTMLElement>(".psb[data-psc]")].map((el) => [
+            el.dataset.psc!,
+            {
+              warn: Boolean(el.querySelector(".psb-tag.warn")),
+              tag: el.querySelector(".psb-tag")?.textContent?.trim() ?? "",
+            },
+          ]),
+        ),
+      );
+      expect(
+        conceptTags.backend?.warn === true && conceptTags.backend?.tag === "new library · no runtime callers",
+        "Pseudocode Concepts DOM: tags unwired-library concept with warning badge",
+      );
+      expect(
+        conceptTags.tooling?.warn === false && conceptTags.tooling?.tag === "config only",
+        "Pseudocode Concepts DOM: custom tooling concept with dotfile gets config only badge without false unwired warning",
+      );
+
+      await openAt("v=pseudo&d=0&s=lib:analysis");
+      const libDom = await page.evaluate(() => ({
+        tags: Object.fromEntries(
+          [...document.querySelectorAll<HTMLElement>(".psb[data-psn]")].map((el) => [
+            el.dataset.psn!,
+            {
+              warn: Boolean(el.querySelector(".psb-tag.warn")),
+              tag: el.querySelector(".psb-tag")?.textContent?.trim() ?? "",
+            },
+          ]),
+        ),
+        hint: document.querySelector(".ins-hint")?.textContent?.trim() ?? "",
+      }));
+      expect(
+        libDom.tags["lib:analysis"]?.warn === true &&
+          libDom.tags["lib:analysis"]?.tag === "new library · no runtime callers" &&
+          libDom.tags["svc:api"]?.warn === false &&
+          libDom.tags["svc:api"]?.tag === "tests & config only",
+        "Pseudocode Services DOM: renders unwired and tests & config only header badges",
+      );
+      expect(
+        libDom.hint.includes("New library with no runtime callers.") && libDom.hint.includes("tests (TS API)") && libDom.hint.includes("build/config (TS API)"),
+        "Inspector DOM: explains unwired new library and its non-runtime references",
+      );
+
+      await openAt("v=pseudo&d=0&s=svc:api");
+      const svcHint = await page.evaluate(() => document.querySelector(".ins-hint")?.textContent?.trim() ?? "");
+      expect(svcHint.includes("Only tests & config changed"), "Inspector DOM: explains tests & config only service");
+    }
   } finally {
     await browser.close();
   }

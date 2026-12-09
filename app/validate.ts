@@ -456,7 +456,7 @@ export function validateGraph(raw: unknown, work: WorkData | null = null): Valid
   }
 
   const levels = [0, 1, 2, 3].map((l) => graph.nodes.filter((n) => n.level === l).length);
-  const impact = createModel(graph).prImpact();
+  const impact = errors.length === 0 ? createModel(graph).prImpact() : undefined;
   return { errors, warnings, checked: work ? checked : null, stats: { nodes: graph.nodes.length, edges: graph.edges.length, levels, concepts: [...conceptUse] }, impact };
 }
 

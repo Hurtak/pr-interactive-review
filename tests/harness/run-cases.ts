@@ -81,13 +81,15 @@ function prepareClones(metas: CaseMeta[]): void {
   for (const [repo, shaSet] of byRepo) {
     const clone = cloneDir(repo);
     const allShas = [...shaSet];
-    if (!existsSync(clone)) initBareClone(clone, repo);
+    const fresh = !existsSync(clone);
+    if (fresh) initBareClone(clone, repo);
     const missing = allShas.filter((sha) => !hasCommit(clone, sha));
     if (!missing.length) continue;
     console.log(`  fetching ${repo}: ${missing.map((s) => s.slice(0, 10)).join(", ")}`);
     try {
       execFileSync("git", ["-C", clone, "fetch", "--quiet", "--no-tags", "--depth=1", "origin", ...missing], { stdio: "inherit" });
-    } catch {
+    } catch (err) {
+      if (fresh) throw err;
       // Updating an existing shallow bare repo can hit Git's "shallow file has changed since we read it"; recreate cleanly.
       console.log(`  retrying ${repo} in a fresh bare clone`);
       rmSync(clone, { recursive: true, force: true });
@@ -107,7 +109,9 @@ function renderPrompt(vars: Record<string, string | number>): string {
 
 function currentSkillCommit(): string | null {
   try {
-    return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const sha = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const dirty = execFileSync("git", ["-C", root, "status", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().length > 0;
+    return dirty ? `${sha}-dirty` : sha;
   } catch {
     return null;
   }
@@ -233,14 +237,8 @@ async function runOneCase(id: string, skillCommit: string | null): Promise<{ id:
   const durationSeconds = Math.round((Date.now() - startedMs) / 1000);
   const minutes = Math.floor(durationSeconds / 60);
 
-  if (exitCode !== 0) {
-    const status = "failed: claude exited with an error (see claude.stderr)";
-    writeFileSync(statusPath, status + "\n");
-    console.log(`✗ ${id}: claude failed after ${minutes} min; see ${stderrPath}`);
-    return { id, ok: false, status };
-  }
-
-  const lines = readFileSync(jsonlPath, "utf8").trim().split("\n").filter(Boolean);
+  const rawJsonl = existsSync(jsonlPath) ? readFileSync(jsonlPath, "utf8") : "";
+  const lines = rawJsonl.trim().split("\n").filter(Boolean);
   const end = lines
     .map((l): ClaudeResultEvent | null => {
       try {
@@ -252,15 +250,19 @@ async function runOneCase(id: string, skillCommit: string | null): Promise<{ id:
     .filter((e): e is ClaudeResultEvent => e?.type === "result")
     .pop();
 
-  const reportText = (end?.result ?? "(no final report)") + "\n";
+  const stderrText = existsSync(stderrPath) ? readFileSync(stderrPath, "utf8").trim() : "";
+  const reportBody = end?.result?.trim() || stderrText || "(no final report)";
+  const reportText = reportBody + "\n";
   writeFileSync(workReportPath, reportText);
   if (end) {
     console.log(`  ${id}: ${end.subtype ?? "done"}, ${end.num_turns ?? 0} turns, $${(end.total_cost_usd ?? 0).toFixed(2)}`);
   }
-  if (!end || end.is_error) {
-    const status = "failed: the run ended in an error (see report.md)";
+  if (exitCode !== 0 || !end || end.is_error) {
+    const oneLine = (end?.result?.trim() || stderrText || "").split("\n").find((l) => l.trim())?.trim().slice(0, 140);
+    const logHint = end?.result?.trim() ? workReportPath : stderrText ? stderrPath : jsonlPath;
+    const status = oneLine ? `failed: ${oneLine}` : `failed: claude exited with code ${exitCode} (see ${logHint})`;
     writeFileSync(statusPath, status + "\n");
-    console.log(`✗ ${id}: the run ended in an error; see ${workReportPath}`);
+    console.log(`✗ ${id}: ${oneLine ? `${oneLine} (${minutes} min)` : `claude failed after ${minutes} min`}; see ${logHint}`);
     return { id, ok: false, status };
   }
 
