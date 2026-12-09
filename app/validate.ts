@@ -474,7 +474,9 @@ function posixEreError(src: string): string | null {
   if (!src) return "pattern must not be empty";
   const r = spawnSync("grep", ["-E", src], { input: "", encoding: "utf8" });
   if (r.error) return compiles(src) ? null : "invalid regular expression";
-  if (r.status === 2) return (r.stderr || "invalid POSIX ERE").trim().split("\n")[0];
+  // GNU grep can warn about unsupported syntax and exit 1, just as it does for a clean no-match.
+  const diagnostic = r.stderr.trim().split("\n")[0];
+  if (r.status === 2 || diagnostic) return diagnostic || "invalid POSIX ERE";
   return null;
 }
 
