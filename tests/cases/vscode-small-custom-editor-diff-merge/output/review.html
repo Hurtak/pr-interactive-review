@@ -887,11 +887,31 @@ body[data-psmax="1"] .psb { cursor: pointer; }
 .psb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .psb.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .psb.insel { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
-.psb-h { display: flex; align-items: baseline; min-width: 0; padding: 7px 14px 6px; border-bottom: 1px solid var(--line); background: var(--paper-2); font: 650 12.5px var(--ui); color: var(--ink); }
-.psb-h.path { font: 12px var(--mono); }
+.psb-h { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 14px 6px; border-bottom: 1px solid var(--line); background: var(--paper-2); font: 650 12.5px var(--ui); color: var(--ink); }
+.psb-h:not(.path) { flex-wrap: wrap; row-gap: 4px; }
+.psb-h.path { align-items: baseline; gap: 0; font: 12px var(--mono); }
+.psb-st { flex: none; font: 800 12px/1 var(--mono); color: var(--x); }
+.psb-parent { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--muted); }
+.psb-parent .sep { margin: 0 4px; color: var(--faint); }
+.psb-meta { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.psb-tag { font: 600 10.5px/1.3 var(--ui); padding: 1px 7px; border-radius: 99px; background: var(--paper); border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.psb-tag.muted { color: var(--muted); }
+.psb-tag.warn { background: var(--mod-fill); border-color: color-mix(in srgb, var(--mod) 45%, var(--line)); color: var(--mod-ink); }
+.psb-lines { flex: none; font: 500 11px var(--mono); color: var(--muted); white-space: nowrap; }
+.psb-impact { display: flex; flex-direction: column; gap: 3px; padding: 11px 18px; border-bottom: 1px solid color-mix(in srgb, var(--mod) 35%, var(--line)); background: var(--mod-fill); color: var(--mod-ink); font: 13px/1.45 var(--ui); }
+.psb-impact-h { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+.psb-impact-h svg { width: 15px; height: 15px; flex: none; }
+.psb-impact-d { color: var(--ink-2); font-size: 12.5px; }
+.psb-scope { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 16px; border-bottom: 1px solid var(--line); background: var(--paper-2); }
+.ps-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 99px; background: var(--paper); border: 1px solid var(--line); font: 11.5px/1.4 var(--ui); color: var(--ink); max-width: 100%; }
+.ps-pill b { font-weight: 650; }
+.ps-pill em { font-style: normal; color: var(--muted); }
+.ps-pill.warn { background: var(--mod-fill); border-color: color-mix(in srgb, var(--mod) 45%, var(--line)); }
+.ps-pill.warn em { color: var(--mod-ink); font-weight: 600; }
 /* The directory gives way first and loses its start, so the folder next to the file name stays; the name shrinks only when it alone is wider than the card. */
 .psb-dir { color: var(--muted); min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .psb-t { flex: none; white-space: nowrap; font-weight: 650; }
+.psb-h:not(.path) .psb-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .psb-h.path .psb-t { max-width: calc(100% - 7ch); overflow: hidden; text-overflow: ellipsis; }
 .psb-ln { flex: none; color: var(--muted); }
 .psb-b { font: 12.5px/1.6 var(--mono); padding: 6px 0; }
@@ -8011,6 +8031,15 @@ module.exports = browser_default;
 				primaryConcept: null
 			});
 		});
+		for (const n of nodes.values()) {
+			const seen = /* @__PURE__ */ new Set([n.id]);
+			let p = n.parent ? nodes.get(n.parent) ?? null : null;
+			while (p && !seen.has(p.id)) {
+				seen.add(p.id);
+				p = p.parent ? nodes.get(p.parent) ?? null : null;
+			}
+			if (p) n.parent = null;
+		}
 		for (const n of nodes.values()) if (n.parent && nodes.has(n.parent)) nodes.get(n.parent).children.push(n);
 		const roots = [...nodes.values()].filter((n) => !n.parent || !nodes.has(n.parent));
 		for (const n of nodes.values()) {
@@ -8416,6 +8445,223 @@ module.exports = browser_default;
 		function neighbors(v, id) {
 			return v.edges.filter((e) => e.from === id || e.to === id);
 		}
+		const rootOfNode = (id) => {
+			const n = nodes.get(id);
+			if (!n) return null;
+			if (n.level === 0 && !n.synthetic) return n;
+			for (const a of n.ancestors) {
+				const anc = nodes.get(a);
+				if (anc && anc.level === 0 && !anc.synthetic) return anc;
+			}
+			return null;
+		};
+		const fileOfNode = (id) => {
+			const n = nodes.get(id);
+			if (!n) return null;
+			if (n.level === 2 && !n.synthetic) return n;
+			for (let i = n.ancestors.length - 1; i >= 0; i--) {
+				const anc = nodes.get(n.ancestors[i]);
+				if (anc && anc.level === 2 && !anc.synthetic) return anc;
+			}
+			return null;
+		};
+		const joinAnd = (xs) => xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+		const onlyBucketLabel = (mix) => {
+			const parts = [];
+			if (mix.tests) parts.push("tests");
+			if (mix.config) parts.push("config");
+			if (mix.docs) parts.push("docs");
+			return parts.length ? `${parts.join(" & ")} only` : null;
+		};
+		const rootCallers = /* @__PURE__ */ new Map();
+		for (const r of roots) {
+			const c = {
+				runtime: /* @__PURE__ */ new Set(),
+				tests: /* @__PURE__ */ new Set(),
+				build: /* @__PURE__ */ new Set(),
+				docs: /* @__PURE__ */ new Set()
+			};
+			for (const e of edges) {
+				if (e.status === "removed") continue;
+				if (!isDescendantOrSelf(e.to, r.id) || isDescendantOrSelf(e.from, r.id)) continue;
+				const src = nodes.get(e.from);
+				const srcFile = fileOfNode(e.from);
+				const srcRoot = rootOfNode(e.from);
+				const key = srcRoot ? srcRoot.id : e.from;
+				const isTest = e.kind === "tests" || src?.kind === "test" || srcFile?.kind === "test-file";
+				const isDoc = src?.kind === "doc" || srcFile?.kind === "doc";
+				const isBuild = e.kind === "configures" || e.kind === "deploys" || src?.kind === "config" || src?.kind === "infra" || srcFile?.kind === "config" || srcRoot?.kind === "infra";
+				if (isTest) c.tests.add(key);
+				else if (isDoc) c.docs.add(key);
+				else if (isBuild) c.build.add(key);
+				else c.runtime.add(key);
+			}
+			rootCallers.set(r.id, c);
+		}
+		const liveRoots = /* @__PURE__ */ new Set();
+		for (const r of roots) if (r.kind !== "infra" && !(r.kind === "library" && r.status === "added")) liveRoots.add(r.id);
+		let grew = true;
+		while (grew) {
+			grew = false;
+			for (const r of roots) {
+				if (liveRoots.has(r.id) || r.kind !== "library") continue;
+				const rc = rootCallers.get(r.id);
+				if (rc && [...rc.runtime].some((cid) => liveRoots.has(cid))) {
+					liveRoots.add(r.id);
+					grew = true;
+				}
+			}
+		}
+		const labelForId = (id) => nodes.get(id)?.label ?? id;
+		const usageCache = /* @__PURE__ */ new Map();
+		function nodeUsage(id) {
+			const cached = usageCache.get(id);
+			if (cached) return cached;
+			const n = nodes.get(id);
+			const mix = {
+				code: 0,
+				tests: 0,
+				config: 0,
+				docs: 0
+			};
+			if (n && !n.synthetic) {
+				const list = n.level === 2 ? [n] : descendants(n.id).filter((d) => d.level === 2 && !d.synthetic);
+				for (const f of list) {
+					if (f.status === "unchanged") continue;
+					if (f.kind === "test-file") mix.tests++;
+					else if (f.kind === "config") mix.config++;
+					else if (f.kind === "doc") mix.docs++;
+					else mix.code++;
+				}
+			}
+			const r = n ? rootOfNode(n.id) : null;
+			let scopeTag = null;
+			if (n && !n.synthetic && n.level <= 1) {
+				if (r?.kind === "infra") scopeTag = mix.code === 0 ? onlyBucketLabel(mix) ?? "infra" : "infra / build";
+				else if (mix.code === 0 && mix.tests + mix.config + mix.docs > 0) scopeTag = onlyBucketLabel(mix);
+			}
+			let runtimeCallers = [];
+			let unwiredCallers = [];
+			let testCallers = [];
+			let buildCallers = [];
+			let docCallers = [];
+			let unwired = false;
+			let usageTag = null;
+			let usageDetail = null;
+			if (n && n.level === 0 && !n.synthetic) {
+				const rc = rootCallers.get(n.id);
+				if (rc) {
+					runtimeCallers = [...rc.runtime].filter((cid) => liveRoots.has(cid)).map(labelForId);
+					unwiredCallers = [...rc.runtime].filter((cid) => !liveRoots.has(cid)).map(labelForId);
+					testCallers = [...rc.tests].map(labelForId);
+					buildCallers = [...rc.build].map(labelForId);
+					docCallers = [...rc.docs].map(labelForId);
+					if (n.kind === "library" && n.status === "added" && !liveRoots.has(n.id)) {
+						unwired = true;
+						const parts = [];
+						if (unwiredCallers.length) parts.push(`unwired library (${unwiredCallers.join(", ")})`);
+						if (testCallers.length) parts.push(`tests (${testCallers.join(", ")})`);
+						if (buildCallers.length) parts.push(`build/config (${buildCallers.join(", ")})`);
+						if (docCallers.length) parts.push(`docs (${docCallers.join(", ")})`);
+						usageTag = "no runtime callers";
+						usageDetail = parts.length ? `Referenced only by ${joinAnd(parts)}.` : "Not referenced anywhere outside this library.";
+					} else if (n.kind === "library") {
+						if (runtimeCallers.length) {
+							usageTag = runtimeCallers.length <= 2 ? `used by ${runtimeCallers.join(", ")}` : `used by ${runtimeCallers.length} areas`;
+							usageDetail = `Runtime callers: ${runtimeCallers.join(", ")}.`;
+						}
+					}
+				}
+			}
+			const res = {
+				files: mix,
+				scopeTag,
+				runtimeCallers,
+				unwiredCallers,
+				testCallers,
+				buildCallers,
+				docCallers,
+				unwired,
+				usageTag,
+				usageDetail
+			};
+			usageCache.set(id, res);
+			return res;
+		}
+		let impactCache = null;
+		function prImpact() {
+			if (impactCache) return impactCache;
+			const changedRoots = roots.filter((r) => r.changedDeep);
+			let totalChangedFiles = 0;
+			const unwiredLibraries = [];
+			const changedRuntimeRoots = [];
+			const wiredLibraries = [];
+			for (const r of changedRoots) {
+				const u = nodeUsage(r.id);
+				const rootFiles = u.files.code + u.files.tests + u.files.config + u.files.docs;
+				totalChangedFiles += rootFiles;
+				if (u.unwired) unwiredLibraries.push(r);
+				else if (r.kind === "library") {
+					if (u.files.code > 0) wiredLibraries.push(r);
+				} else if (r.kind !== "infra" && (u.files.code > 0 || rootFiles === 0)) changedRuntimeRoots.push(r);
+			}
+			if (totalChangedFiles === 0 && changedRuntimeRoots.length === 0 && unwiredLibraries.length === 0) {
+				impactCache = {
+					kind: "runtime",
+					headline: null,
+					detail: null,
+					unwiredLibraries: []
+				};
+				return impactCache;
+			}
+			if (unwiredLibraries.length > 0 && changedRuntimeRoots.length === 0 && wiredLibraries.length === 0) {
+				const libNames = joinAnd(unwiredLibraries.map((r) => r.label));
+				const allTests = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).testCallers))];
+				const allBuild = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).buildCallers))];
+				const allDocs = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).docCallers))];
+				const refs = [];
+				if (allTests.length) refs.push(`tests (${allTests.join(", ")})`);
+				if (allBuild.length) refs.push(`build/config (${allBuild.join(", ")})`);
+				if (allDocs.length) refs.push(`docs (${allDocs.join(", ")})`);
+				const refSentence = refs.length ? `referenced only by ${joinAnd(refs)}` : "not referenced anywhere else in the repo";
+				impactCache = {
+					kind: "unwired-library",
+					headline: "No existing runtime paths changed",
+					detail: `Adds ${unwiredLibraries.length === 1 ? "new library" : "new libraries"} ${libNames} with no runtime callers; ${refSentence}.`,
+					unwiredLibraries
+				};
+				return impactCache;
+			}
+			if (changedRuntimeRoots.length === 0 && wiredLibraries.length === 0 && unwiredLibraries.length === 0) {
+				const kinds = [];
+				const anyTests = changedRoots.some((r) => nodeUsage(r.id).files.tests > 0);
+				const anyConfig = changedRoots.some((r) => nodeUsage(r.id).files.config > 0);
+				const anyDocs = changedRoots.some((r) => nodeUsage(r.id).files.docs > 0);
+				const anyInfra = changedRoots.some((r) => {
+					if (r.kind !== "infra") return false;
+					const f = nodeUsage(r.id).files;
+					return f.code > 0 || f.tests + f.config + f.docs === 0;
+				});
+				if (anyTests) kinds.push("tests");
+				if (anyConfig) kinds.push("config");
+				if (anyDocs) kinds.push("docs");
+				if (anyInfra) kinds.push("infra/build");
+				impactCache = {
+					kind: "non-runtime",
+					headline: "No runtime code changed",
+					detail: kinds.length ? `Only ${joinAnd(kinds)} changed in this PR.` : "No production source files changed in this PR.",
+					unwiredLibraries: []
+				};
+				return impactCache;
+			}
+			impactCache = {
+				kind: "runtime",
+				headline: null,
+				detail: null,
+				unwiredLibraries
+			};
+			return impactCache;
+		}
 		const totals = {
 			nodes: emptyCounts$1(),
 			files: emptyCounts$1()
@@ -8449,7 +8695,9 @@ module.exports = browser_default;
 			nodeMatches,
 			edgeMatches,
 			view,
-			neighbors
+			neighbors,
+			nodeUsage,
+			prImpact
 		};
 	}
 	var hashState = {
@@ -13503,6 +13751,9 @@ module.exports = browser_default;
       ${crumbs ? `<div class="crumbs">${crumbs}</div>` : ""}
       <div class="tagrow">${statusChip(n.status, "", ST[n.status].label).replace("<b></b>", "")}${steps.map((st) => `<button class="cchip" type="button" data-go="${st.n}" title="${esc(st.title)}${tourShown() ? "" : isAlt() ? " (opens the tour on the Map)" : " (opens the tour)"}">Step ${st.n}</button>`).join("")}</div>`;
 		html += placementHint(n);
+		const usage = model.nodeUsage(n.id);
+		if (usage.unwired) html += `<div class="hint ins-hint">${UIICON.info}<div><b>New library with no runtime callers.</b>${usage.usageDetail ? ` ${esc(usage.usageDetail)}` : ""}</div></div>`;
+		else if (n.level === 0 && usage.scopeTag && n.kind !== "infra") html += `<div class="hint ins-hint">${UIICON.info}<div>Only <b>${esc(usage.scopeTag.replace(/ only$/, ""))}</b> changed in this ${esc(kindLabel(n.kind))}; no production source files changed.</div></div>`;
 		if (n.summary) html += `<p class="i-sum">${esc(n.summary)}</p>`;
 		html += `<dl class="facts">`;
 		if (n.path) {
@@ -14863,6 +15114,7 @@ module.exports = browser_default;
 		let out = [];
 		if (L <= -2 && concept === "all") out = [{
 			node: null,
+			isPr: true,
 			rows: psRowsOf(pr.pseudocode || ""),
 			code: false,
 			path: null,
@@ -14888,9 +15140,97 @@ module.exports = browser_default;
 		psCache.set(key, out);
 		return out;
 	}
+	var PS_CONFIG_PATH = /(?:^|\/)(?:\.[^/]+|[^/]+\.config\.[cm]?[jt]s|tsconfig(?:\.[^/]+)?\.json|package\.json|Dockerfile(?:\.[^/]+)?|Makefile)$/i;
+	/** Scope badge for a concept block when every changed file matching it is non-runtime or in an unwired new library. */
+	function psConceptTag(cid) {
+		const files = [...model.nodes.values()].filter((n) => n.level === 2 && !n.synthetic && n.status !== "unchanged" && model.nodeMatches(n, cid));
+		if (!files.length) return null;
+		let hasLiveCode = false;
+		let hasUnwiredCode = false;
+		let hasTests = false;
+		let hasConfig = false;
+		let hasDocs = false;
+		let hasInfra = false;
+		for (const f of files) {
+			const root = serviceOf(f);
+			const ru = root ? model.nodeUsage(root.id) : null;
+			if (f.kind === "test-file") hasTests = true;
+			else if (f.kind === "config") hasConfig = true;
+			else if (f.kind === "doc") hasDocs = true;
+			else if (root?.kind === "infra") hasInfra = true;
+			else if (ru?.unwired) {
+				if (f.path && PS_CONFIG_PATH.test(f.path)) hasConfig = true;
+				else hasUnwiredCode = true;
+			} else hasLiveCode = true;
+		}
+		if (hasLiveCode) return null;
+		if (hasUnwiredCode) return {
+			text: "new library · no runtime callers",
+			warn: true
+		};
+		const parts = [];
+		if (hasTests) parts.push("tests");
+		if (hasConfig) parts.push("config");
+		if (hasInfra) parts.push("build");
+		if (hasDocs) parts.push("docs");
+		return parts.length ? {
+			text: `${parts.join(" & ")} only`,
+			warn: false
+		} : null;
+	}
+	/** Header on the whole-PR pseudocode card: a non-runtime callout when no existing runtime paths changed, plus a
+	*  compact scope strip of every changed top-level box and its role/callers. */
+	function psPrHeaderHtml() {
+		const impact = model.prImpact();
+		const roots = psRoots("all");
+		let out = "";
+		if (impact.headline) out += `<div class="psb-impact" role="note"><span class="psb-impact-h">${UIICON.info}<span>${esc(impact.headline)}</span></span>${impact.detail ? `<span class="psb-impact-d">${esc(impact.detail)}</span>` : ""}</div>`;
+		if (roots.length) {
+			const pills = roots.map((r) => {
+				const u = model.nodeUsage(r.id);
+				const note = u.unwired ? "new library · no runtime callers" : u.scopeTag ? u.scopeTag : r.status === "added" ? u.usageTag ? `new ${kindLabel(r.kind)} · ${u.usageTag}` : `new ${kindLabel(r.kind)}` : u.usageTag || P.fmtLines(r.linesTotal);
+				const tipParts = [`${ST[r.status].label} ${kindLabel(r.kind)}`];
+				const fl = P.fmtLines(r.linesTotal);
+				if (fl) tipParts.push(fl);
+				if (u.usageDetail) tipParts.push(u.usageDetail);
+				else if (u.scopeTag) tipParts.push(u.scopeTag);
+				return `<span class="ps-pill st-${r.status}${u.unwired ? " warn" : ""}" title="${esc(tipParts.join(" · "))}"><span class="psb-st">${glyph(r.status)}</span><b>${esc(r.label)}</b>${note ? `<em>${esc(note)}</em>` : ""}</span>`;
+			}).join("");
+			out += `<div class="psb-scope">${pills}</div>`;
+		}
+		return out;
+	}
 	function psLabelHtml(b) {
+		if (b.isPr) return psPrHeaderHtml();
 		if (!b.label) return "";
-		if (b.label.text !== void 0) return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span></div>`;
+		if (b.label.text !== void 0) {
+			const n = b.node ? model.node(b.node) : void 0;
+			if (n && !n.synthetic && n.level <= 1) {
+				const u = model.nodeUsage(n.id);
+				const parentRoot = n.level === 1 ? serviceOf(n) : null;
+				const rootU = parentRoot ? model.nodeUsage(parentRoot.id) : null;
+				const tags = [];
+				if (n.level === 0) {
+					if (u.unwired) tags.push(`<span class="psb-tag warn" title="${esc(u.usageDetail ?? "")}">new library · no runtime callers</span>`);
+					else {
+						if (n.status === "added" && n.kind === "library") tags.push(`<span class="psb-tag">new library</span>`);
+						if (u.usageTag) tags.push(`<span class="psb-tag" title="${esc(u.usageDetail ?? "")}">${esc(u.usageTag)}</span>`);
+						if (u.scopeTag) tags.push(`<span class="psb-tag muted">${esc(u.scopeTag)}</span>`);
+					}
+				} else if (u.scopeTag) tags.push(`<span class="psb-tag muted">${esc(u.scopeTag)}</span>`);
+				else if (rootU?.unwired) tags.push(`<span class="psb-tag warn" title="${esc(rootU.usageDetail ?? "")}">no runtime callers</span>`);
+				const fl = P.fmtLines(n.linesTotal);
+				const parentHtml = parentRoot ? `<span class="psb-parent">${esc(parentRoot.label)}<span class="sep">›</span></span>` : "";
+				const meta = tags.length || fl ? `<span class="psb-meta">${tags.join("")}${fl ? `<span class="psb-lines">${esc(fl)}</span>` : ""}</span>` : "";
+				return `<div class="psb-h"><span class="psb-st st-${n.status}" title="${esc(`${ST[n.status].label} ${kindLabel(n.kind)}`)}">${glyph(n.status)}</span>${parentHtml}<span class="psb-t">${esc(b.label.text)}</span>${meta}</div>`;
+			}
+			if (b.concept) {
+				const tag = psConceptTag(b.concept);
+				const meta = tag ? `<span class="psb-meta"><span class="psb-tag${tag.warn ? " warn" : " muted"}">${esc(tag.text)}</span></span>` : "";
+				return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span>${meta}</div>`;
+			}
+			return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span></div>`;
+		}
 		const p = b.label.path;
 		const i = p.lastIndexOf("/");
 		const dir = i >= 0 ? `${P.shortPath(p.slice(0, i), 4)}/` : "";

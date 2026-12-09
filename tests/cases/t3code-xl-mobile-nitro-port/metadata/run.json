@@ -1,0 +1,12 @@
+{
+  "caseId": "t3code-xl-mobile-nitro-port",
+  "ranAt": "2026-12-09T11:45:49.153Z",
+  "skillCommit": "31fe6ece2682a8e22f21ab4a0ecc9d1c5a8b5579",
+  "model": "opus",
+  "effort": "high",
+  "subtype": "success",
+  "numTurns": 79,
+  "totalCostUsd": 6.4575,
+  "durationSeconds": 1040,
+  "verification": "git diff · boxes 18/83/1178/28 · 68 edges · 9 concepts · 110 pseudocode blocks · 10393 KB"
+}

@@ -57,7 +57,7 @@ Read code at the PR commits using `headSha` and `baseSha` from `W/pr.json`. In a
 
 For every changed file, answer these four questions:
 - Which symbols matter?
-- What calls the changed code?
+- What calls the changed code? Check whether a newly added library, module or API actually has any production callers yet, or is only wired into tests, build/packaging config, or nothing at all.
 - What does it reach across a service boundary: HTTP routes, queues, tables, buckets, env vars, secrets, deploy pipelines?
 - Does any of it depend on something outside the code, such as config set elsewhere, which deployment runs, or an external system's behaviour?
 
@@ -82,7 +82,7 @@ Add context nodes, edges (each with evidence), concepts and highlights (each wit
 
 Write the pseudocode for the Pseudocode view (see [Pseudocode](#pseudocode) below): `pr.pseudocode`, one per concept, one per changed service and module, and one per file that matters. It is a diff of pseudocode written from the code you read in step 3; the page shows nothing around it.
 
-- `pr.summary` and the highlights are written for a reviewer: what changed, why, and what to look at.
+- `pr.summary` and the highlights are written for a reviewer: what changed, why, and what to look at. When a PR adds a standalone library or scaffolding with no production callers yet (or changes only tests, config or infra), say so upfront.
 - State as fact only what the cited code shows. Mark the rest `inferred`, saying what it depends on, or leave it out.
 - Name env vars and secrets; leave their values out.
 
@@ -196,7 +196,7 @@ The analysis tags and counts every changed line, but the page embeds at most 100
 
 ### Pseudocode
 
-The Pseudocode view shows the PR as a diff of pseudocode, and its Detail slider zooms it: **PR** (one block for the whole PR) → **Concepts** → **Services** → **Modules** → **Files** → **Code**. A block is its lines and one label, nothing else: no label for the whole PR, the concept's or box's label above that, the path and first changed line for a file. At **Code** the page shows real code, numbered from the diff: a file's changed lines, cut where its symbols begin and end, so each changed symbol's `code` excerpt shows under the symbol's label and the changes between symbols under the file's. Where a box has no pseudocode, the boxes inside it stand in, down to a file's code; a box with nothing inside it (an external package, a database) keeps its pseudocode at every deeper level. Pseudocode on an unchanged box is ignored. Generated files such as lockfiles show no code. A file's code folds its import changes when it has others, and an added or deleted file's head (license, comments, imports); each fold says how many changed lines it holds and opens the file's diff.
+The Pseudocode view shows the PR as a diff of pseudocode, and its Detail slider zooms it: **PR** (one block for the whole PR, with a scope strip of changed areas and a notice when no existing runtime paths changed) → **Concepts** → **Services** → **Modules** → **Files** → **Code**. At **Services** and **Modules**, each block's header carries its status, parent service (for modules), line counts, and graph-derived caller or scope tags (such as `new library · no runtime callers` or `tests & config only`); **Files** and **Code** show the path and first changed line. At **Code** the page shows real code, numbered from the diff: a file's changed lines, cut where its symbols begin and end, so each changed symbol's `code` excerpt shows under the symbol's label and the changes between symbols under the file's. Where a box has no pseudocode, the boxes inside it stand in, down to a file's code; a box with nothing inside it (an external package, a database) keeps its pseudocode at every deeper level. Pseudocode on an unchanged box is ignored. Generated files such as lockfiles show no code. A file's code folds its import changes when it has others, and an added or deleted file's head (license, comments, imports); each fold says how many changed lines it holds and opens the file's diff.
 
 Each line starts with `+` (behaviour the PR adds), `-` (behaviour it removes) or a space (context), as in a unified diff; indent with spaces after the marker. A blank line is a single space, and tabs are not allowed.
 
@@ -208,18 +208,31 @@ Each line starts with `+` (behaviour the PR adds), `-` (behaviour it removes) or
 +  else: return no rename
 ```
 
+For a PR that adds a standalone library or scaffolding with no production callers yet, state that explicitly and separate it from tests and build wiring instead of stitching them into a fake runtime flow:
+
+```
++new library @scope/analysis-model (no runtime callers yet)
++  FactKey(fact, subject, period, observedTime, args)
++  WireKey: decode("v2|…" ? v2 : legacy), encode → v2
+ TS API runtime: unchanged
++  test: assert parity(WireKey, legacyCodec)
+ workspace / Docker:
++  register libs/analysis-model; COPY into tsapi image
+```
+
 - Write code, not prose: calls, conditions, loops, data shapes, routes, tables, settings. Use the names in the code you read, and shorten a body to the line that matters.
 - A changed behaviour is a `-` line and the `+` line that replaces it. Keep only the context lines that place them. Code that moves and keeps its behaviour is context; mark only what changed.
+- Never fabricate a runtime flow when no runtime path changed. If a new library or module has no production callers yet, lead with `+new library <name> (no runtime callers yet)` (or `(tests & build only)`). If a modified service or module has no changed production source files (only tests, manifests, translations/config, or docs — not production code such as migrations or init logic), lead with ` runtime: unchanged` before those lines. Keep definitions, test assertions and build/deploy steps in separate sections.
 - A repeated mechanical edit is one representative `-`/`+` pair, not a line per file.
-- Put no commentary, explanations or file names as labels in the lines: the block shows nothing else, and its label says where it is. Paths that are code, such as an import specifier or a runtime path, stay.
-- Each level states the change at its own grain: the PR's block names the flows, a module's block its functions and their conditions. Do not repeat a coarser block line for line.
+- Put no commentary, explanations or file names as labels in the lines, except brief scope/wiring headers like `+new library <name> (no runtime callers yet)` or ` <service> runtime: unchanged` needed to make reachability clear. Paths that are code, such as an import specifier or a runtime path, stay.
+- Each level states the change at its own grain: the PR's block names the flows (or standalone additions and whether runtime paths changed), a module's block its functions and their conditions. Do not repeat a coarser block line for line.
 - Length: `pr.pseudocode` 5–15 lines (at most 24) of at most 80 characters; every other block 3–12 lines (at most 16) of at most 64 characters, since the page sets those blocks two abreast. The marker counts toward the width. A longer line wraps under its own indent.
 
 Where to write it:
 
-- `pr.pseudocode`: the whole PR, its entry points and main flow before → after.
+- `pr.pseudocode`: the whole PR — its changed runtime entry points and main flow before → after, or, when no existing runtime path changed, the standalone library/scaffolding added (stating that it has no runtime callers yet) separated from test and build wiring.
 - Every concept: the change seen through it (for "UI", what a person sees and does).
-- Every changed level-0 and level-1 box: the change inside it.
+- Every changed level-0 and level-1 box: the change inside it (stating ` runtime: unchanged` only when no production source files changed in that box, and `(no runtime callers yet)` on a new unused library).
 - Level-2 files a reviewer must read, when their code is long or does not explain itself. Other files show their code at Files. Skip short or mechanical files, and a file that is its module's only file: the module's block already says it.
 - Never level 3: Code shows each symbol's `code` excerpt, so give the symbols that matter one.
 

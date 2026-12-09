@@ -1,0 +1,12 @@
+{
+  "caseId": "vscode-large-remove-copilot-cli-provider",
+  "ranAt": "2026-12-09T11:54:42.980Z",
+  "skillCommit": "31fe6ece2682a8e22f21ab4a0ecc9d1c5a8b5579",
+  "model": "opus",
+  "effort": "high",
+  "subtype": "success",
+  "numTurns": 60,
+  "totalCostUsd": 4.6881,
+  "durationSeconds": 809,
+  "verification": "git diff · boxes 8/19/134/32 · 44 edges · 6 concepts · 35 pseudocode blocks · 5594 KB"
+}
