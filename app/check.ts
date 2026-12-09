@@ -24,6 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
+import { requireChromeLaunchAccess } from "./lib/chrome-launch.ts";
 import type { ChangeAnalysis } from "./lib/change-types.ts";
 import type { PrGraph } from "./pr-graph.ts";
 
@@ -46,6 +47,7 @@ if (parsed.positionals.length !== 1) {
   console.error("usage: node app/check.ts <review.html> [--shots <dir>]");
   process.exit(2);
 }
+requireChromeLaunchAccess();
 const file = resolve(parsed.positionals[0]);
 const shots = resolve(parsed.values.shots ?? file.replace(/\.html$/, "") + "-shots");
 mkdirSync(shots, { recursive: true });
