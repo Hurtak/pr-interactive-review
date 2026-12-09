@@ -137,6 +137,7 @@ export interface NodeUsage {
   unwiredCallers: string[];
   testCallers: string[];
   buildCallers: string[];
+  docCallers: string[];
   unwired: boolean;
   usageTag: string | null;
   usageDetail: string | null;
@@ -852,10 +853,11 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     runtime: Set<string>;
     tests: Set<string>;
     build: Set<string>;
+    docs: Set<string>;
   }
   const rootCallers = new Map<string, RootCallerIds>();
   for (const r of roots) {
-    const c: RootCallerIds = { runtime: new Set(), tests: new Set(), build: new Set() };
+    const c: RootCallerIds = { runtime: new Set(), tests: new Set(), build: new Set(), docs: new Set() };
     for (const e of edges) {
       if (e.status === "removed") continue;
       if (!isDescendantOrSelf(e.to, r.id) || isDescendantOrSelf(e.from, r.id)) continue;
@@ -864,16 +866,16 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
       const srcRoot = rootOfNode(e.from);
       const key = srcRoot ? srcRoot.id : e.from;
       const isTest = e.kind === "tests" || src?.kind === "test" || srcFile?.kind === "test-file";
+      const isDoc = src?.kind === "doc" || srcFile?.kind === "doc";
       const isBuild =
         e.kind === "configures" ||
         e.kind === "deploys" ||
         src?.kind === "config" ||
-        src?.kind === "doc" ||
         src?.kind === "infra" ||
         srcFile?.kind === "config" ||
-        srcFile?.kind === "doc" ||
         srcRoot?.kind === "infra";
       if (isTest) c.tests.add(key);
+      else if (isDoc) c.docs.add(key);
       else if (isBuild) c.build.add(key);
       else c.runtime.add(key);
     }
@@ -926,6 +928,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     let unwiredCallers: string[] = [];
     let testCallers: string[] = [];
     let buildCallers: string[] = [];
+    let docCallers: string[] = [];
     let unwired = false;
     let usageTag: string | null = null;
     let usageDetail: string | null = null;
@@ -937,12 +940,14 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
         unwiredCallers = [...rc.runtime].filter((cid) => !liveRoots.has(cid)).map(labelForId);
         testCallers = [...rc.tests].map(labelForId);
         buildCallers = [...rc.build].map(labelForId);
+        docCallers = [...rc.docs].map(labelForId);
         if (n.kind === "library" && n.status === "added" && !liveRoots.has(n.id)) {
           unwired = true;
           const parts: string[] = [];
           if (unwiredCallers.length) parts.push(`unwired library (${unwiredCallers.join(", ")})`);
           if (testCallers.length) parts.push(`tests (${testCallers.join(", ")})`);
           if (buildCallers.length) parts.push(`build/config (${buildCallers.join(", ")})`);
+          if (docCallers.length) parts.push(`docs (${docCallers.join(", ")})`);
           usageTag = "no runtime callers";
           usageDetail = parts.length ? `Referenced only by ${joinAnd(parts)}.` : "Not referenced anywhere outside this library.";
         } else if (n.kind === "library") {
@@ -954,7 +959,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
       }
     }
 
-    const res: NodeUsage = { files: mix, scopeTag, runtimeCallers, unwiredCallers, testCallers, buildCallers, unwired, usageTag, usageDetail };
+    const res: NodeUsage = { files: mix, scopeTag, runtimeCallers, unwiredCallers, testCallers, buildCallers, docCallers, unwired, usageTag, usageDetail };
     usageCache.set(id, res);
     return res;
   }
@@ -987,9 +992,11 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
       const libNames = joinAnd(unwiredLibraries.map((r) => r.label));
       const allTests = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).testCallers))];
       const allBuild = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).buildCallers))];
+      const allDocs = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).docCallers))];
       const refs: string[] = [];
       if (allTests.length) refs.push(`tests (${allTests.join(", ")})`);
       if (allBuild.length) refs.push(`build/config (${allBuild.join(", ")})`);
+      if (allDocs.length) refs.push(`docs (${allDocs.join(", ")})`);
       const refSentence = refs.length ? `referenced only by ${joinAnd(refs)}` : "not referenced anywhere else in the repo";
       const noun = unwiredLibraries.length === 1 ? "new library" : "new libraries";
       impactCache = {

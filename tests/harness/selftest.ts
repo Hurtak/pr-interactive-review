@@ -261,6 +261,23 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   );
   expect(docsOnlyModel.prImpact().kind === "non-runtime" && docsOnlyModel.prImpact().detail === "Only docs changed in this PR.", "PR changing only docs reports non-runtime impact with clean grammar");
 
+  const documentedLibrary = createModel(
+    mk(
+      [
+        { id: "lib:new", parent: null, level: 0, kind: "library", label: "New Lib", status: "added", concepts: ["backend"], summary: "s" },
+        { id: "file:lib", parent: "lib:new", level: 2, kind: "file", label: "index.ts", status: "added", concepts: ["backend"], summary: "s", path: "libs/new/index.ts" },
+        { id: "infra:docs", parent: null, level: 0, kind: "infra", label: "Handbook", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "file:guide", parent: "infra:docs", level: 2, kind: "doc", label: "guide.md", status: "modified", concepts: ["backend"], summary: "s", path: "docs/guide.md" },
+      ],
+      [{ from: "file:guide", to: "file:lib", kind: "imports", status: "added", concepts: ["backend"], evidence: [] }],
+    ),
+  );
+  expect(
+    documentedLibrary.nodeUsage("lib:new").usageDetail === "Referenced only by docs (Handbook)." &&
+      documentedLibrary.prImpact().detail === "Adds new library New Lib with no runtime callers; referenced only by docs (Handbook).",
+    "documentation references to an unwired library are labeled docs in usage and PR impact",
+  );
+
   const infraConfigOnlyModel = createModel(
     mk(
       [

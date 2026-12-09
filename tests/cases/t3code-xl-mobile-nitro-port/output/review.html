@@ -8478,7 +8478,8 @@ module.exports = browser_default;
 			const c = {
 				runtime: /* @__PURE__ */ new Set(),
 				tests: /* @__PURE__ */ new Set(),
-				build: /* @__PURE__ */ new Set()
+				build: /* @__PURE__ */ new Set(),
+				docs: /* @__PURE__ */ new Set()
 			};
 			for (const e of edges) {
 				if (e.status === "removed") continue;
@@ -8488,8 +8489,10 @@ module.exports = browser_default;
 				const srcRoot = rootOfNode(e.from);
 				const key = srcRoot ? srcRoot.id : e.from;
 				const isTest = e.kind === "tests" || src?.kind === "test" || srcFile?.kind === "test-file";
-				const isBuild = e.kind === "configures" || e.kind === "deploys" || src?.kind === "config" || src?.kind === "doc" || src?.kind === "infra" || srcFile?.kind === "config" || srcFile?.kind === "doc" || srcRoot?.kind === "infra";
+				const isDoc = src?.kind === "doc" || srcFile?.kind === "doc";
+				const isBuild = e.kind === "configures" || e.kind === "deploys" || src?.kind === "config" || src?.kind === "infra" || srcFile?.kind === "config" || srcRoot?.kind === "infra";
 				if (isTest) c.tests.add(key);
+				else if (isDoc) c.docs.add(key);
 				else if (isBuild) c.build.add(key);
 				else c.runtime.add(key);
 			}
@@ -8541,6 +8544,7 @@ module.exports = browser_default;
 			let unwiredCallers = [];
 			let testCallers = [];
 			let buildCallers = [];
+			let docCallers = [];
 			let unwired = false;
 			let usageTag = null;
 			let usageDetail = null;
@@ -8551,12 +8555,14 @@ module.exports = browser_default;
 					unwiredCallers = [...rc.runtime].filter((cid) => !liveRoots.has(cid)).map(labelForId);
 					testCallers = [...rc.tests].map(labelForId);
 					buildCallers = [...rc.build].map(labelForId);
+					docCallers = [...rc.docs].map(labelForId);
 					if (n.kind === "library" && n.status === "added" && !liveRoots.has(n.id)) {
 						unwired = true;
 						const parts = [];
 						if (unwiredCallers.length) parts.push(`unwired library (${unwiredCallers.join(", ")})`);
 						if (testCallers.length) parts.push(`tests (${testCallers.join(", ")})`);
 						if (buildCallers.length) parts.push(`build/config (${buildCallers.join(", ")})`);
+						if (docCallers.length) parts.push(`docs (${docCallers.join(", ")})`);
 						usageTag = "no runtime callers";
 						usageDetail = parts.length ? `Referenced only by ${joinAnd(parts)}.` : "Not referenced anywhere outside this library.";
 					} else if (n.kind === "library") {
@@ -8574,6 +8580,7 @@ module.exports = browser_default;
 				unwiredCallers,
 				testCallers,
 				buildCallers,
+				docCallers,
 				unwired,
 				usageTag,
 				usageDetail
@@ -8611,9 +8618,11 @@ module.exports = browser_default;
 				const libNames = joinAnd(unwiredLibraries.map((r) => r.label));
 				const allTests = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).testCallers))];
 				const allBuild = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).buildCallers))];
+				const allDocs = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).docCallers))];
 				const refs = [];
 				if (allTests.length) refs.push(`tests (${allTests.join(", ")})`);
 				if (allBuild.length) refs.push(`build/config (${allBuild.join(", ")})`);
+				if (allDocs.length) refs.push(`docs (${allDocs.join(", ")})`);
 				const refSentence = refs.length ? `referenced only by ${joinAnd(refs)}` : "not referenced anywhere else in the repo";
 				impactCache = {
 					kind: "unwired-library",
