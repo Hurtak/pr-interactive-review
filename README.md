@@ -2,7 +2,9 @@
 
 Turn a GitHub pull request into one offline HTML file. Explore connections in Map or group changes in Lanes, and turn on the tour in either to step through the key changes, from concepts down to individual symbols. Pseudocode shows the change as a pseudocode diff and zooms from the whole PR down to the changed code. Patterns and Migration views appear when the PR contains the corresponding changes.
 
-![A review page in Map view: the pull request's changes drawn on its architecture, with the view, detail and concept controls on the right](docs/screenshot.png)
+![A review page in Map view at Services detail: the pull request's changed services and the connections between them, with the view, detail and concept controls on the right](docs/screenshot.png)
+
+![The same review in Pseudocode view at Services detail: one pseudocode diff block per changed service](docs/screenshot-pseudocode.png)
 
 ## Prerequisites
 
