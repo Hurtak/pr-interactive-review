@@ -69,7 +69,7 @@ Read [the graph types](app/pr-graph.ts) and the [Graph rules](#graph-rules) belo
 
 Write a generator `W/graph.mts` that writes `W/graph.json`, run with `node W/graph.mts` (using `.mts` keeps ES module resolution even if `W` is inside a `"type": "commonjs"` package; plain `W/graph.mjs` also works). Node 22.18+ runs `.mts` with erasable type stripping only, so use `import type` for type-only imports (`import type { PrGraph } from "<SKILL>/app/pr-graph.ts"`) and avoid `enum`, `namespace` or constructor parameter properties. It starts from the skeleton through `loadSkeleton(W)` in `SKILL/app/graph-kit.ts`. Import modules by absolute path, since `~` does not resolve in ES module imports. The header of `graph-kit.ts` lists its helpers:
 - `evidence(pr, path, text)` finds a cited line and returns the evidence object. Pass `{ side: "base" }` for removed code.
-- `excerpt(diff, path, anchor)` cuts verbatim code excerpts out of the diff.
+- `excerpt(diff, path, anchor)` cuts verbatim code excerpts out of the diff, starting with the hunk's `@@` header when the same lines occur in another hunk too.
 - `prMeta` fills the graph's `pr` object.
 
 From the skeleton:
@@ -153,7 +153,7 @@ The detail slider shows levels 0 → 3. At level `L`, a renderer shows every nod
 
 Map wraps labels onto two lines. Lanes shows service and module labels on one line and cuts them after about 20 characters, so put the distinguishing word first. Use the names people use in the project's README, docs or code.
 
-A node's `kind` picks its icon and wording in the page; placement comes from the hierarchy and the edges.
+A node's `kind` picks its icon and wording in the page; placement comes from the hierarchy and the edges. A file's kind (`file`, `test-file`, `config`, `doc`) also decides whether it is runtime code in the page's reachability and scope tags; a `file` whose path is a tooling dotfile (`.prettierrc.mjs`), a build config (`vite.config.ts`, `tsconfig.json`), a manifest, a Dockerfile or a Makefile counts as config either way.
 
 ### Status rules
 
@@ -190,7 +190,7 @@ Add `patterns` when the PR repeats an edit in several files (renames, API migrat
 
 Add `migration` when the PR replaces a tool or library. `leftovers.match` runs as `git grep -E` (POSIX extended, so no `\b`) over `leftovers.paths` pathspecs at the head commit; exclude vendored folders with `:(exclude)dir/**`.
 
-The validator checks that ids are unique, regexes compile and `files` are files the PR changes; the build warns about a pattern that matches nothing. Diff lines that look like a credential are hidden on the page, and lockfiles count as generated.
+The validator checks that ids are unique and not `t` or `n` (the page's tags for punctuation and one-off lines), regexes compile and `files` are files the PR changes; the build warns about a pattern that matches nothing. Diff lines that look like a credential are hidden on the page, and lockfiles count as generated.
 
 The analysis tags and counts every changed line, but the page embeds at most 100,000 diff lines, 4,000 per file. Every file gets its first 120 lines; the rest goes first to files the graph names (with pseudocode, symbols or highlights), then other code, smaller files first, and data files such as catalogs, fixtures and snapshots last. The build warns when it cuts a file, and the page says how many changed lines a cut file leaves out and links to the file on GitHub.
 

@@ -9,11 +9,10 @@
 // file): first FIRST_LOOK lines of every file, then the rest of each as room allows, files the graph names first (their
 // pseudocode, symbols or highlights), data files such as catalogs last, smaller files before larger ones. Lines that look like a credential are
 // hidden. Each gets a warning.
-import { execFileSync } from "node:child_process";
 import { posix } from "node:path";
-import { countedFiles, parseDiff, type PrFileSnapshot } from "../graph-kit.ts";
-import type { Node, Pattern, PrGraph, Status } from "../pr-graph.ts";
-import { secretIn } from "../validate.ts";
+import { countedFiles, parseDiff } from "../graph-kit.ts";
+import type { Node, PrGraph, Status } from "../pr-graph.ts";
+import { autoTag, compilePatterns, compileTools, lineClass, NOVEL_TAG, redactDiffLine, secretIn, TRIVIAL_TAG, unitOf } from "./change-rules.ts";
 import type {
   AnalyzedFile,
   AnalyzedMigration,
@@ -27,6 +26,7 @@ import type {
   MigrationSwap,
   StackEntry,
 } from "./change-types.ts";
+import { repoOf, statusOf, type PrFileSnapshot, type Repo } from "./snapshot.ts";
 
 export type { ChangeAnalysis };
 
@@ -41,29 +41,17 @@ const FIRST_LOOK = 120; // lines every file gets before any file gets more
 const NOVEL_STACK_LIMIT = 3; // a file with more one-off lines than this keeps its own box
 const trivial = (l: string): boolean => /^[-+]\s*[{}()[\];,]*\s*$/.test(l);
 
-function compile(src: string, where: string, warnings: string[]): RegExp | null {
-  try {
-    return new RegExp(src);
-  } catch (e) {
-    warnings.push(`${where}: invalid regular expression (${(e as Error).message})`);
-    return null;
-  }
-}
-
 export interface AnalyzeWorkInput {
   pr: {
     files: PrFileSnapshot[];
     checkout: string | null;
+    repo?: string;
     headSha?: string;
     baseSha?: string;
   };
   diff: string;
-}
-
-interface CompiledPattern extends Pattern {
-  order: number;
-  fileSet: Set<string>;
-  rules: { line: RegExp; path: RegExp | null }[];
+  /** Where to list packages and search for leftovers; by default the PR's checkout (app/lib/snapshot.ts). */
+  repo?: Repo;
 }
 
 interface WorkingFile extends AnalyzedFile {
@@ -85,16 +73,14 @@ export function analyzeChanges(
     return cur ? cur.id : null;
   };
 
-  // Workspace packages, when the checkout is at hand: the nearest directory with a package.json at either commit.
+  // Workspace packages, when the repository's trees are at hand: the nearest directory with a package.json at either
+  // commit.
+  const repo = work.repo ?? repoOf({ repo: pr.repo ?? "", checkout: pr.checkout });
   let tree: Set<string> | null = null;
-  const git = (...args: string[]): string =>
-    execFileSync("git", ["-C", pr.checkout!, ...args], { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "ignore"] });
-  if (pr.checkout && pr.headSha && pr.baseSha) {
-    try {
-      tree = new Set([...git("ls-tree", "-r", "--name-only", pr.headSha).split("\n"), ...git("ls-tree", "-r", "--name-only", pr.baseSha).split("\n")]);
-    } catch {
-      tree = null;
-    }
+  if (pr.headSha && pr.baseSha) {
+    const head = repo.paths(pr.headSha);
+    const base = repo.paths(pr.baseSha);
+    tree = head && base ? new Set([...head, ...base]) : null;
   }
   const pkgOf = (path: string): string | null => {
     if (tree) for (let d = posix.dirname(path); d && d !== "."; d = posix.dirname(d)) if (tree.has(`${d}/package.json`)) return d;
@@ -102,17 +88,9 @@ export function analyzeChanges(
   };
 
   // ---------- patterns from the graph ----------
-  const patterns: CompiledPattern[] = (graph.patterns ?? []).map((p, i) => ({
-    ...p,
-    order: i,
-    fileSet: new Set(p.files ?? []),
-    rules: (p.match ?? [])
-      .map((m, j) => ({
-        line: compile(m.line, `pattern ${p.id} match #${j + 1} line`, warnings),
-        path: m.path ? compile(m.path, `pattern ${p.id} match #${j + 1} path`, warnings) : null,
-      }))
-      .filter((r): r is { line: RegExp; path: RegExp | null } => r.line !== null),
-  }));
+  // A match rule with a regular expression that does not compile is left out (the validator rejects it first).
+  const { patterns, problems } = compilePatterns(graph.patterns ?? []);
+  for (const x of problems) warnings.push(`pattern ${x.pattern} match #${x.rule + 1} ${x.field}: invalid regular expression (${x.error})`);
   const patternIds = new Set(patterns.map((p) => p.id));
 
   // ---------- files and their changed lines (all of them; what the page embeds is chosen at the end) ----------
@@ -122,12 +100,15 @@ export function analyzeChanges(
     const node = fileNode.get(gf.path);
     const generated = GENERATED.test(gf.path);
     const raw = generated || !d ? [] : d.lines;
-    const status: Status = node?.status ?? (gf.status === "added" ? "added" : gf.status === "removed" ? "removed" : "modified");
+    const status: Status = node?.status ?? statusOf(gf.status);
+    const area = node ? areaOf(node) : null;
+    const pkg = pkgOf(gf.path);
     return {
       path: gf.path,
       node: node?.id ?? null,
-      area: node ? areaOf(node) : null,
-      pkg: pkgOf(gf.path),
+      area,
+      pkg,
+      unit: unitOf({ pkg, area }),
       status,
       generated,
       truncated: false,
@@ -139,9 +120,9 @@ export function analyzeChanges(
       novel: 0,
       trivial: 0,
       raw: raw.map((l) => {
-        if (!/^[-+ ]/.test(l) || !secretIn(l)) return l;
-        hidden++;
-        return `${l[0]}••• line hidden: it looks like a credential`;
+        const r = redactDiffLine(l);
+        if (r.hidden) hidden++;
+        return r.line;
       }),
     };
   });
@@ -176,7 +157,7 @@ export function analyzeChanges(
       if (l.startsWith("@@")) return ["@", l, null];
       const s = l[0];
       if (s !== "+" && s !== "-") return [" ", l.slice(1), null];
-      if (trivial(l)) return [s, l.slice(1), "t"];
+      if (trivial(l)) return [s, l.slice(1), TRIVIAL_TAG];
       // A match rule names the line; failing that, a pattern whose `files` hold the file claims all its lines.
       const named =
         patterns.find((p) => p.rules.some((r) => (!r.path || r.path.test(f.path)) && r.line.test(l))) ??
@@ -186,20 +167,20 @@ export function analyzeChanges(
       if ((shapeFiles.get(k)?.size ?? 0) >= 3) {
         let aid = autoIds.get(k);
         if (!aid) {
-          aid = `~${autoIds.size + 1}`;
+          aid = autoTag(autoIds.size + 1);
           autoIds.set(k, aid);
         }
         return [s, l.slice(1), aid];
       }
-      return [s, l.slice(1), "n"];
+      return [s, l.slice(1), NOVEL_TAG];
     });
     delete f.raw;
     const ch = f.lines.filter((x) => x[0] === "+" || x[0] === "-");
     f.changed = ch.length;
     f.added = ch.filter((x) => x[0] === "+").length;
     f.removed = ch.length - f.added;
-    f.novel = ch.filter((x) => x[2] === "n").length;
-    f.trivial = ch.filter((x) => x[2] === "t").length;
+    f.novel = ch.filter((x) => x[2] === NOVEL_TAG).length;
+    f.trivial = ch.filter((x) => x[2] === TRIVIAL_TAG).length;
     for (const x of ch) if (x[2] && patternIds.has(x[2]) && !f.patterns.includes(x[2])) f.patterns.push(x[2]);
   }
   const autos: AutoRepeat[] = [...autoIds].map(([k, id]) => ({
@@ -293,12 +274,11 @@ export function analyzeChanges(
   let migration: AnalyzedMigration | null = null;
   const mg = graph.migration;
   if (mg) {
-    const from = (mg.from ?? [])
-      .map((t, i) => ({ tool: t.tool, re: compile(t.match, `migration.from #${i + 1}`, warnings) }))
-      .filter((t): t is { tool: string; re: RegExp } => t.re !== null);
-    const to = (mg.to ?? [])
-      .map((t, i) => ({ tool: t.tool, re: compile(t.match, `migration.to #${i + 1}`, warnings) }))
-      .filter((t): t is { tool: string; re: RegExp } => t.re !== null);
+    const [from, to] = (["from", "to"] as const).map((side) => {
+      const c = compileTools(mg[side]);
+      for (const x of c.problems) warnings.push(`migration.${side} #${x.index + 1}: invalid regular expression (${x.error})`);
+      return c.tools;
+    });
     const swaps: MigrationSwap[] = [];
     const bump = (unit: string, side: "old" | "new", tool: string, path: string): void => {
       let s = swaps.find((x) => x.unit === unit && x.side === side && x.tool === tool);
@@ -308,45 +288,31 @@ export function analyzeChanges(
     };
     for (const f of files) {
       if (f.generated) continue;
-      const unit = f.pkg ?? f.area ?? "(other)";
       for (const x of f.lines) {
-        if (x[0] === "-") for (const t of from) if (t.re.test(x[1])) bump(unit, "old", t.tool, f.path);
-        if (x[0] === "+") for (const t of to) if (t.re.test(x[1])) bump(unit, "new", t.tool, f.path);
+        if (x[0] === "-") for (const t of from) if (t.re.test(x[1])) bump(f.unit, "old", t.tool, f.path);
+        if (x[0] === "+") for (const t of to) if (t.re.test(x[1])) bump(f.unit, "new", t.tool, f.path);
       }
     }
     const leftovers: MigrationLeftover[] = [];
     let leftoversNote: string | undefined;
     if (!mg.leftovers) {
       leftoversNote = "No leftover search pattern was configured for this migration.";
-    } else if (!pr.checkout || !pr.headSha) {
-      leftoversNote = "No local checkout was available when building this page, so head-commit leftover files could not be searched.";
-      warnings.push("migration.leftovers: skipped (no local checkout available to run git grep)");
     } else {
-      let out = "";
-      let grepOk = true;
-      try {
-        out = git("grep", "-n", "-E", mg.leftovers.match, pr.headSha, "--", ...(mg.leftovers.paths?.length ? mg.leftovers.paths : ["."]));
-      } catch (err) {
-        const e = err as { status?: number; stderr?: string | Buffer; message?: string };
-        if (e.status === 1) {
-          out = ""; // git grep exits 1 when nothing matches
-        } else {
-          grepOk = false;
-          const raw = typeof e.stderr === "string" ? e.stderr : e.stderr?.toString("utf8") || e.message || "unknown error";
-          const detail = raw.trim().split("\n")[0] || "unknown error";
-          leftoversNote = `The leftover search failed (${detail}).`;
-          warnings.push(`migration.leftovers: git grep -E failed (${detail})`);
-        }
-      }
-      if (grepOk) {
-        for (const row of out.split("\n").filter(Boolean)) {
-          const [, path, line, ...rest] = row.split(":");
-          const text = rest.join(":").trim();
+      const found = pr.headSha ? repo.grep(pr.headSha, mg.leftovers.match, mg.leftovers.paths ?? []) : ({ unavailable: true } as const);
+      if ("unavailable" in found) {
+        leftoversNote = "No local checkout was available when building this page, so head-commit leftover files could not be searched.";
+        warnings.push("migration.leftovers: skipped (no local checkout available to run git grep)");
+      } else if ("error" in found) {
+        leftoversNote = `The leftover search failed (${found.error}).`;
+        warnings.push(`migration.leftovers: git grep -E failed (${found.error})`);
+      } else {
+        for (const hit of found.hits) {
+          const text = hit.text.trim();
           const tools = from.filter((t) => t.re.test(text)).map((t) => t.tool);
           if (!tools.length || secretIn(text)) continue;
-          let l = leftovers.find((x) => x.path === path);
-          if (!l) leftovers.push((l = { path, refs: [] }));
-          if (l.refs.length < 12) l.refs.push({ line: Number(line), text: text.slice(0, 200), tools });
+          let l = leftovers.find((x) => x.path === hit.path);
+          if (!l) leftovers.push((l = { path: hit.path, refs: [] }));
+          if (l.refs.length < 12) l.refs.push({ line: hit.line, text: text.slice(0, 200), tools });
         }
       }
     }
@@ -372,9 +338,10 @@ export function analyzeChanges(
     for (const x of f.lines) {
       if (x[0] !== "+" && x[0] !== "-") continue;
       totals.changed++;
-      if (x[2] === "n") totals.novel++;
-      else if (x[2] === "t") totals.trivial++;
-      else if (x[2]?.startsWith("~")) totals.auto++;
+      const c = lineClass(x[2]);
+      if (c === "novel") totals.novel++;
+      else if (c === "trivial") totals.trivial++;
+      else if (c === "auto") totals.auto++;
       else totals.named++;
     }
   }

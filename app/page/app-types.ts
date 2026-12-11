@@ -9,6 +9,7 @@ import type {
   StatusCounts,
   ViewProjection,
 } from "./core.ts";
+import type { AltMode, Mode, NavState } from "./nav.ts";
 
 export interface ElkPoint {
   x: number;
@@ -52,8 +53,7 @@ declare global {
   }
 }
 
-export type AltMode = "pseudo" | "patterns" | "migration";
-export type Mode = "map" | "lanes" | AltMode;
+export type { AltMode, Mode };
 
 export interface ModeInfo {
   label: string;
@@ -135,20 +135,12 @@ export interface LayoutQuery {
   stacked: boolean;
 }
 
-export interface AppState {
-  mode: Mode;
-  level: number | null;
-  concept: string;
-  selected: string | null;
+/** The page's state: what a link carries (app/page/nav.ts), and what it leaves out. */
+export interface AppState extends NavState {
   edgeSel: string | null;
-  tour: boolean;
-  step: number;
   playing: boolean;
   hover: string | null;
   hoverEdge: string | null;
-  changedOnly: boolean;
-  hideOthers: boolean;
-  stacked: boolean;
 }
 
 export type Step =
@@ -167,16 +159,6 @@ export interface CardDims {
   home?: LaneDef | null;
   inside?: number;
   more?: MoreMarker;
-}
-
-export interface MapProjection {
-  st: LayoutQuery;
-  v: CachedView;
-  visible: Set<string>;
-  kids: Map<string, string[]>;
-  roots: string[];
-  isContainer: Set<string>;
-  edges: AggregatedEdge[];
 }
 
 export interface LaneDef {
@@ -316,7 +298,6 @@ export interface LayoutBase {
 
 export interface MapLayout extends LayoutBase {
   mode: "map";
-  proj: MapProjection;
   variant: number;
   fill: number;
   lanes?: undefined;
@@ -331,7 +312,6 @@ export interface LanesLayout extends LayoutBase {
   base: LaneBase;
   lg: LaneGeometry;
   lanes: LaneBand[];
-  proj?: undefined;
   fill?: undefined;
   stepSets?: Map<number, LanesStepSets>;
 }
@@ -455,35 +435,6 @@ export interface FocusTagItem {
 
 export interface ColoredPattern extends AnalyzedPattern {
   color: string;
-}
-
-export interface PsDiffRow {
-  gap?: false;
-  t: "+" | "-" | " ";
-  text: string;
-  n?: number | null;
-  hunk?: boolean;
-  h?: string;
-}
-
-export interface PsGapRow {
-  gap: true;
-  hidden: number;
-}
-
-export type PsAnyRow = PsDiffRow | PsGapRow;
-
-export type PsLabel = { text: string; path?: undefined; line?: undefined } | { path: string; line: number | null; text?: undefined };
-
-export interface PsBlock {
-  node: string | null;
-  concept?: string;
-  isPr?: boolean;
-  rows: PsAnyRow[];
-  code: boolean;
-  path: string | null;
-  more?: number;
-  label: PsLabel | null;
 }
 
 export interface PsAnchor {
