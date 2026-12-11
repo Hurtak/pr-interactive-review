@@ -8,15 +8,13 @@
 //   --work      the skill's work folder for the run (its pr.json and pr.diff)
 //   --review    candidate review HTML to verify and promote into output/review.html (defaults to output/review.html)
 //   --checkout  a local clone with the PR's commits; overrides the one recorded in pr.json
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { PrSnapshot } from "../../app/graph-kit.ts";
+import { loadWork } from "../../app/lib/snapshot.ts";
+import { formatReport, validateGraph } from "../../app/validate.ts";
 import { formatChangesJson, metadataProblems, normalizeCaseId, pseudocodeOf, readCase } from "./cases.ts";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 let args;
 try {
   args = parseArgs({
@@ -47,32 +45,17 @@ if (!changes) fail("the page has no embedded change analysis");
 const off = metadataProblems(meta, graph);
 if (off.length) fail(`page metadata differs from case.json: ${off.join("; ")}`);
 
-const snapshot = JSON.parse(readFileSync(join(work, "pr.json"), "utf8")) as PrSnapshot;
+const { pr: snapshot, diff } = loadWork(work);
 if (snapshot.diffSource !== meta.expectedDiffSource) {
   fail(`diff came from ${snapshot.diffSource}, expected ${meta.expectedDiffSource}`);
 }
 
-// Validate the graph as embedded in the page, in a folder of its own that shares the run's diff,
-// before touching any committed files under tests/cases/<id>/.
-const verifyDir = join(work, "verify");
-mkdirSync(verifyDir, { recursive: true });
-writeFileSync(join(verifyDir, "graph.json"), JSON.stringify(graph));
-writeFileSync(
-  join(verifyDir, "pr.json"),
-  JSON.stringify({ ...snapshot, checkout: args.values.checkout ? resolve(args.values.checkout) : snapshot.checkout }),
-);
-rmSync(join(verifyDir, "pr.diff"), { force: true });
-symlinkSync(join(work, "pr.diff"), join(verifyDir, "pr.diff"));
-let validation: string;
-try {
-  validation = execFileSync(process.execPath, [join(root, "app", "validate.ts"), join(verifyDir, "graph.json"), "--work", verifyDir], {
-    encoding: "utf8",
-    maxBuffer: 64 << 20,
-  });
-} catch (e) {
-  const err = e as { stdout?: string; stderr?: string };
-  fail(`the page's graph does not validate\n${err.stdout ?? ""}${err.stderr ?? ""}`);
-}
+// Validate the graph as embedded in the page against the run's PR and diff (and --checkout's commits), before touching
+// any committed files under tests/cases/<id>/.
+const checkout = args.values.checkout ? resolve(args.values.checkout) : snapshot.checkout;
+const report = validateGraph(graph, { pr: { ...snapshot, checkout }, diff });
+const validation = formatReport("the page's graph", report);
+if (report.errors.length) fail(`the page's graph does not validate\n${validation}`);
 
 // Validation passed: publish output/review.html (when verifying a staged candidate) and metadata files together.
 const pseudocode = pseudocodeOf(graph);

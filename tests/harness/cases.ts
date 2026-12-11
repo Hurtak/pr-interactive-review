@@ -11,6 +11,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChangeAnalysis } from "../../app/lib/change-types.ts";
+import { readPage } from "../../app/lib/inline.ts";
 import type { PrGraph } from "../../app/pr-graph.ts";
 
 export interface CaseMeta {
@@ -118,16 +119,8 @@ export function readCase(id: string, reviewPath?: string): CaseRecord {
   const targetReview = reviewPath ?? paths.reviewPath;
   const meta = JSON.parse(readFileSync(paths.casePath, "utf8")) as CaseMeta;
   const html = existsSync(targetReview) ? readFileSync(targetReview, "utf8") : null;
-  const dataMatch = html?.match(/<script type="application\/json" id="pr-data">([\s\S]*?)<\/script>/) ?? null;
-  const changesMatch = html?.match(/<script type="application\/json" id="pr-changes">([\s\S]*?)<\/script>/) ?? null;
-  return {
-    id,
-    paths,
-    meta,
-    html,
-    graph: dataMatch ? (JSON.parse(dataMatch[1]) as PrGraph) : null,
-    changes: changesMatch ? (JSON.parse(changesMatch[1]) as ChangeAnalysis | null) : null,
-  };
+  const { graph, changes } = html ? readPage(html) : { graph: null, changes: null };
+  return { id, paths, meta, html, graph, changes };
 }
 
 /** Where the page's PR metadata differs from metadata/case.json. */

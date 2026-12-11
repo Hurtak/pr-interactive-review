@@ -9,7 +9,8 @@ import { parseArgs } from "node:util";
 import { analyzeChanges } from "./lib/changes.ts";
 import { renderPage } from "./lib/inline.ts";
 import type { PrGraph } from "./pr-graph.ts";
-import { loadWork, printReport, projectGraph, validateGraph } from "./validate.ts";
+import { loadWork } from "./lib/snapshot.ts";
+import { printReport, projectGraph, validateGraph } from "./validate.ts";
 
 const usage = "usage: node app/build.ts <graph.json> <out.html> --work <dir>";
 let parsed;

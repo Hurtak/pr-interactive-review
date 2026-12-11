@@ -1,5 +1,6 @@
 // Inlines the ELK layout engine (elkjs), the Vite-built browser bundle (app/page/dist/app.js), a graph and its
-// change analysis into app/page/template.html, giving one self-contained page.
+// change analysis into app/page/template.html, giving one self-contained page; readPage reads the graph and the change
+// analysis back out of such a page.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -30,6 +31,8 @@ function pageSources(): string[] {
     ...collectTsFiles(pageDir),
     join(skill, "app", "pr-graph.ts"),
     join(skill, "app", "lib", "change-types.ts"),
+    join(skill, "app", "lib", "change-rules.ts"),
+    join(skill, "app", "lib", "diff-hunks.ts"),
     join(skill, "vite.config.ts"),
     join(skill, "tsconfig.json"),
     join(pageDir, "tsconfig.json"),
@@ -106,6 +109,20 @@ function elkSource(): string {
 const scriptSafe = (js: string): string => js.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--");
 const ESC_MAP: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
 const esc = (s: unknown): string => String(s).replace(/[&<>"]/g, (c) => ESC_MAP[c]);
+
+/** The <script type="application/json"> elements that carry the data (the page reads them in app/page/core.ts). */
+const DATA_SCRIPT = "pr-data";
+const CHANGES_SCRIPT = "pr-changes";
+const jsonScript = (html: string, id: string): string | null =>
+  html.match(new RegExp(`<script type="application/json" id="${id}">([\\s\\S]*?)</script>`))?.[1] ?? null;
+
+/** The graph and change analysis a page from renderPage embeds; null for what it lacks. Script text cannot end early:
+ *  renderPage escapes every "<" in the JSON. */
+export function readPage(html: string): { graph: PrGraph | null; changes: ChangeAnalysis | null } {
+  const data = jsonScript(html, DATA_SCRIPT);
+  const changes = jsonScript(html, CHANGES_SCRIPT);
+  return { graph: data === null ? null : (JSON.parse(data) as PrGraph), changes: changes === null ? null : (JSON.parse(changes) as ChangeAnalysis | null) };
+}
 
 /** Inlines ELK, the built page bundle, graph JSON and optional change analysis into one standalone HTML page. */
 export function renderPage(graph: Partial<PrGraph> & { pr?: Partial<PrGraph["pr"]> }, changes: ChangeAnalysis | null = null): string {

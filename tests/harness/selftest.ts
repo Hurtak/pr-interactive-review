@@ -2,28 +2,52 @@
 //   1. diff parser cases (quoted and non-ASCII paths, " b/" inside a path, git's tab after a path with spaces, CRLF,
 //      renames, deletes, binaries, "\ No newline" markers)
 //   2. the change analysis and validator on the "code" fixture (line counts GitHub lists as +0 −0, a pattern that
-//      claims its files' lines, which files the page embeds first, excerpts out of order or in two hunks)
+//      claims its files' lines, which files the page embeds first, excerpts out of order or in two hunks), and
+//      repository access through an in-memory Repo (evidence, packages, migration leftovers, GitHub statuses), and
+//      the change rules the validator, the analysis and the page share (credentials hidden, reserved tags, regexes
+//      that do not compile, package groups)
 //   3. synthetic graphs, rendered without validation (with their change analysis when they have a diff) and run
 //      through app/check.ts (all views, levels, dark mode, filters, the tour walk in Map and Lanes,
 //      Pseudocode's code rows)
-//   4. the "code" fixture's Pseudocode blocks in Chrome: folded imports and file heads, the hunk an excerpt names,
-//      no code for a generated file, a change outside the file's symbols
+//   2b. hunks and excerpts (app/lib/diff-hunks.ts), and the "code" fixture's Pseudocode blocks (app/page/pseudocode.ts)
+//      in process: folded imports and file heads, the hunk an excerpt names, no code for a generated file, a change
+//      outside the file's symbols
+//   2c. diagram projection (Hide others), Lanes' folding (no overlaps), Map placement with elkjs, and the tour's camera
+//      framing (clear of the Overview minimap, Lanes' scroll windows), in process
+//   2d. the review page read back as data, the runs app/check.ts plans for it, and why Chrome cannot start (the Codex
+//      sandbox), in process
+//   4. Pseudocode in Chrome: rendering (indentation, a block's line label) and the reachability and scope UI
 //   5. every saved case under tests/cases/<id>/{output,metadata}/: its output/review.html matches metadata/case.json,
 //      metadata/graph.json, metadata/changes.json and metadata/pseudocode.json
 // Usage: node tests/harness/selftest.ts [--only <name substring>]
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { countedFiles, excerpt, parseDiff, symbolCandidates } from "../../app/graph-kit.ts";
+import { buildSkeleton, countedFiles, evidence, excerpt, parseDiff, symbolCandidates } from "../../app/graph-kit.ts";
+import { diffRows, excerptRanges, findRange, splitDiffLines } from "../../app/lib/diff-hunks.ts";
+import { loadWork, memoryRepo, statusOf } from "../../app/lib/snapshot.ts";
 import { analyzeChanges } from "../../app/lib/changes.ts";
-import { requireChromeLaunchAccess } from "../../app/lib/chrome-launch.ts";
+import { compilePatterns, lineClass, redactDiffLine, unitOf } from "../../app/lib/change-rules.ts";
+import { chromePreflight, openChromeOrExit } from "../../app/lib/browser.ts";
+import { checkReview, planRuns, runLine } from "../../app/check.ts";
+import { readPage } from "../../app/lib/inline.ts";
 import { createModel } from "../../app/page/core.ts";
+import { camShowsAll, K_RANGE, lanesShowMost, MAP_READ_K, mapHomeTarget, mapStepSets, mapStepTarget, onStage, type MapFrame } from "../../app/page/framing.ts";
+import { overlapArea } from "../../app/page/geometry.ts";
+import { createLanes } from "../../app/page/lanes-layout.ts";
+import { MAP_ONE_VARIANT, MAP_VARIANT_BUDGET, mapCost, mapVariants, placeMap, variantScore, variantsFor, type MapSizes } from "../../app/page/map-layout.ts";
+import { altModes, diffNav, readHash, writeHash, type NavContext } from "../../app/page/nav.ts";
+import { createPseudocode, type PsBlock } from "../../app/page/pseudocode.ts";
+import { conceptTag, describePr, pathRole, scopeTag, usageDetail, usageTag } from "../../app/page/scope.ts";
 import type { Pattern, PrGraph } from "../../app/pr-graph.ts";
-import { loadWork, validateGraph } from "../../app/validate.ts";
+import type { Camera, ElkInstance, Rect } from "../../app/page/app-types.ts";
+import { validateGraph } from "../../app/validate.ts";
 import { caseIds, metadataProblems, pseudocodeOf, readCase } from "./cases.ts";
+import { renderUnvalidated } from "./render.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -162,6 +186,199 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   expect(![...ok.errors, ...ok.warnings].some((m) => /^node sym:(app|dup)#/.test(m)), "excerpts with a hunk header, a no-newline marker or a blank line validate");
 }
 {
+  // Repository access (app/lib/snapshot.ts): evidence lookup, the validator's evidence check, the package lookup and the
+  // migration leftover search all read one Repo; memoryRepo stands in for git and GitHub.
+  const ref = { repo: "example/widgets", headSha: "H", baseSha: "B", checkout: null };
+  const files = {
+    H: {
+      "pkgs/a/package.json": "{}\n",
+      "pkgs/a/src/x.ts": 'import neu from "new-lib";\nexport const x = neu();\n',
+      "pkgs/a/src/copy.ts": 'import neu from "new-lib";\n',
+      "pkgs/b/package.json": "{}\n",
+      "pkgs/b/y.ts": 'import old from "old-lib";\nconst token = "ghp_' + "a".repeat(36) + '"; // old-lib\nexport const y = old();\n',
+      "docs/old.md": "We used old-lib.\n",
+    },
+    B: { "pkgs/a/package.json": "{}\n", "pkgs/a/src/x.ts": 'import old from "old-lib";\nexport const x = old();\n' },
+  };
+  const repo = memoryRepo(files);
+  const ev = evidence(ref, "pkgs/a/src/x.ts", "export const x", { repo });
+  expect(ev.line === 2 && ev.side === "head", "evidence() finds a line through the repository it is given");
+  expect(evidence(ref, "pkgs/a/src/x.ts", "old-lib", { side: "base", repo }).line === 1, "evidence() reads the base commit");
+  let missing = "";
+  try {
+    evidence(ref, "pkgs/b/y.ts", "old", { side: "base", repo });
+  } catch (e) {
+    missing = String(e);
+  }
+  expect(/pkgs\/b\/y\.ts does not exist at the base commit/.test(missing), "evidence() names a file missing at a commit");
+
+  const head = codeWork.pr.headSha;
+  const base = codeWork.pr.baseSha;
+  const g = structuredClone(codeGraph);
+  g.nodes.find((n) => n.id === "sym:app#handle")!.evidence = [
+    { path: "src/app.ts", side: "head", line: 2, text: "return a + b" },
+    { path: "src/app.ts", side: "head", line: 9, text: "return a + b" },
+    { path: "src/app.ts", side: "base", line: 1, text: "handle" },
+  ];
+  const fake = memoryRepo({ [head]: { "src/app.ts": "export function handle(a, b) {\n  return a + b;\n}\n" }, [base]: {} });
+  const r = validateGraph(g, { ...codeWork, repo: fake });
+  expect(r.checked?.evidence === 1, "the validator confirms evidence through the work's repository");
+  expect(r.errors.includes('node sym:app#handle: "return a + b" is not on or near line 9 of src/app.ts at the head commit'), "evidence on the wrong line is an error");
+  expect(r.errors.includes("node sym:app#handle: evidence file src/app.ts does not exist at the base commit"), "evidence in a file missing at its commit is an error");
+
+  expect(statusOf("copied") === "added" && statusOf("removed") === "removed" && statusOf("renamed") === "modified", "GitHub file statuses map to the graph's");
+  const diffText = [
+    "diff --git a/pkgs/a/src/x.ts b/pkgs/a/src/x.ts",
+    "--- a/pkgs/a/src/x.ts",
+    "+++ b/pkgs/a/src/x.ts",
+    "@@ -1,2 +1,2 @@",
+    '-import old from "old-lib";',
+    "-export const x = old();",
+    '+import neu from "new-lib";',
+    "+export const x = neu();",
+    "diff --git a/pkgs/a/src/copy.ts b/pkgs/a/src/copy.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/pkgs/a/src/copy.ts",
+    "@@ -0,0 +1 @@",
+    '+import neu from "new-lib";',
+  ].join("\n");
+  const migration = {
+    from: [{ tool: "old-lib", match: "old-lib" }],
+    to: [{ tool: "new-lib", match: "new-lib" }],
+    leftovers: { match: "old-lib", paths: ["pkgs"] },
+  };
+  const pr = {
+    ...ref,
+    files: [
+      { path: "pkgs/a/src/x.ts", status: "modified", additions: 2, deletions: 2 },
+      { path: "pkgs/a/src/copy.ts", status: "copied", additions: 1, deletions: 0 },
+    ],
+  };
+  const graph = { nodes: [], highlights: [], migration };
+  const { data } = analyzeChanges(graph, { pr, diff: diffText, repo });
+  const x = data.files.find((f) => f.path === "pkgs/a/src/x.ts");
+  expect(x?.pkg === "pkgs/a" && x.unit === "pkgs/a", "a file's package is the nearest directory with a package.json in the repository's trees");
+  expect(data.files.find((f) => f.path === "pkgs/a/src/copy.ts")?.status === "added", "a file GitHub lists as copied is added");
+  const left = data.migration?.leftovers ?? [];
+  expect(
+    left.length === 1 && left[0].path === "pkgs/b/y.ts" && left[0].refs.map((l) => l.line).join() === "1",
+    "leftovers are searched at the head commit within their paths, skipping lines with secrets",
+  );
+  const blind = analyzeChanges(graph, { pr, diff: diffText, repo: memoryRepo(files, { searchable: false }) });
+  expect(blind.data.files.every((f) => f.pkg === null), "without trees to list there are no packages");
+  expect(
+    blind.data.files.every((f) => f.unit === "(other)") && (blind.data.migration?.swaps ?? []).every((s) => s.unit === "(other)"),
+    'a file with no package and no top-level box is in the "(other)" group, in migration swaps too',
+  );
+  expect(
+    /No local checkout/.test(blind.data.migration?.leftoversNote ?? "") && blind.warnings.some((w) => w.startsWith("migration.leftovers: skipped")),
+    "without a searchable repository the leftover search is skipped and said so",
+  );
+  const broken = analyzeChanges({ ...graph, migration: { ...migration, leftovers: { match: "(" } } }, { pr, diff: diffText, repo });
+  expect(
+    /^The leftover search failed \(/.test(broken.data.migration?.leftoversNote ?? "") && broken.warnings.some((w) => w.startsWith("migration.leftovers: git grep -E failed (")),
+    "a failed leftover search is reported",
+  );
+}
+{
+  // Change rules (app/lib/change-rules.ts): what the validator, the change analysis and the page agree on.
+  const token = `ghp_${"a".repeat(36)}`;
+  const hidden = redactDiffLine(`+const t = "${token}";`);
+  expect(hidden.hidden && hidden.line === "+••• line hidden: it looks like a credential", "a diff line with a credential is hidden, keeping its sign");
+  expect(!redactDiffLine(`@@ -1 +1 @@ ${token}`).hidden && !redactDiffLine("+const t = process.env.TOKEN;").hidden, "hunk headers and lines without a credential stay");
+  const secretDiff = ["diff --git a/src/k.ts b/src/k.ts", "--- a/src/k.ts", "+++ b/src/k.ts", "@@ -1 +1 @@", "-const t = 1;", `+const t = "${token}";`].join("\n");
+  const secret = analyzeChanges({ nodes: [], highlights: [] }, { pr: { files: [{ path: "src/k.ts", status: "modified", additions: 1, deletions: 1 }], checkout: null }, diff: secretDiff });
+  expect(
+    !JSON.stringify(secret.data).includes(token) && secret.warnings.includes("1 diff line(s) looked like a credential and are hidden on the page"),
+    "the change analysis embeds no credential and says how many lines it hid",
+  );
+  const bad: Pattern = { id: "bad", name: "bad", verdict: "mechanical", summary: "s", match: [{ line: "(" }, { line: "x", path: "[" }, { line: "y", path: "" }] };
+  const compiled = compilePatterns([bad]);
+  expect(
+    compiled.patterns[0].rules.length === 1 && compiled.patterns[0].rules[0].path === null && compiled.problems.map((x) => `${x.rule}.${x.field}`).join() === "0.line,1.path",
+    "a match rule with a regular expression that does not compile is left out and named; an empty path matches every file",
+  );
+  const warned = analyzeChanges({ ...codeGraph, patterns: [bad] }, codeWork).warnings;
+  expect(warned.some((w) => w.startsWith("pattern bad match #1 line: invalid regular expression (")) && warned.some((w) => w.startsWith("pattern bad match #2 path: invalid regular expression (")), "the change analysis warns about rules it leaves out");
+  const g = structuredClone(codeGraph);
+  g.patterns = [{ ...bad, id: "n" }, bad];
+  g.migration = { from: [{ tool: "old", match: "(" }], to: [{ tool: "new", match: "new" }] };
+  const { errors } = validateGraph(g, codeWork);
+  expect(errors.includes('pattern #1 n: id "n" is reserved (the page tags punctuation and one-off lines with it)'), "a pattern may not take a tag the page reserves");
+  expect(
+    errors.includes("pattern #2 bad: match #1.line must be a valid regular expression") &&
+      errors.includes("pattern #2 bad: match #2.path must be a valid regular expression") &&
+      !errors.some((e) => e.startsWith("pattern #2 bad: match #3")) &&
+      errors.includes("migration.from #1: match must be a valid regular expression"),
+    "the validator rejects the rules the change analysis would leave out",
+  );
+  expect([null, "t", "n", "~3", "sum"].map(lineClass).join() === ",trivial,novel,auto,pattern", "a line's tag says punctuation, one-off code, an auto-detected repeat or a pattern");
+  expect(unitOf({ pkg: "pkgs/a", area: "area:x" }) === "pkgs/a" && unitOf({ pkg: null, area: "area:x" }) === "area:x" && unitOf({ pkg: null, area: null }) === "(other)", "a file's group is its package, else its top-level box, else (other)");
+}
+{
+  // Hunks and excerpts (app/lib/diff-hunks.ts): one numbering and one matcher for graph-kit, the validator, the page and
+  // app/check.ts.
+  const dupRows = diffRows(splitDiffLines(parseDiff(codeWork.diff).get("src/dup.ts")!.lines));
+  const two = excerptRanges("@@ -40,3 +40,3 @@ function two() {\n-  return value;\n+  return value + 1;")[0];
+  const at = findRange(dupRows, two);
+  expect(at.length === 1 && dupRows[at[0] + 1].n === 41 && dupRows[at[0] + 1].h === "40,40", "an excerpt's hunk header picks its hunk, numbered from the header");
+  expect(findRange(dupRows, { ...two, header: null, key: null }).length === 2, "the same lines without a header match both hunks");
+  const authored = excerpt(codeWork.diff, "src/dup.ts", "return value + 1", { before: 1, after: 1 });
+  expect(authored === "@@ -1,3 +1,3 @@ function one() {\n-  return value;\n+  return value + 1;\n }", "excerpt() starts lines found in two hunks with their hunk header");
+  const g = structuredClone(codeGraph);
+  g.nodes.find((n) => n.id === "sym:dup#two")!.code = authored;
+  const { errors, warnings } = validateGraph(g, codeWork);
+  expect(![...errors, ...warnings].some((m) => m.startsWith("node sym:dup#two")), "an excerpt from excerpt() validates without asking for its hunk header");
+  const removed = diffRows([["@", "@@ -3,2 +0,0 @@"], ["-", "a"], ["-", "b"]], { removed: true });
+  expect(removed.map((r) => r.n).join(",") === "3,4", "a deleted file's rows keep their old line numbers");
+}
+{
+  // Pseudocode blocks (app/page/pseudocode.ts) on the code fixture, in process.
+  const { data } = analyzeChanges(codeGraph, codeWork);
+  const ps = createPseudocode(createModel(codeGraph, data), data);
+  const of = (level: number, id: string): PsBlock[] => ps.blocks(level, "all").filter((b) => b.node === id);
+  const rows = (bs: PsBlock[]): string[] => bs.flatMap((b) => b.rows.map((r) => (r.gap ? `⋯${r.hidden}` : `${r.n ?? ""}|${r.t}${r.text}`)));
+  const app = rows(of(2, "file:app"));
+  expect(app.includes("⋯6") && !app.some((r) => r.endsWith("|+  c,")), "Files: imports spread over lines without semicolons fold, and the fold counts them");
+  const tool = of(2, "file:tool");
+  expect(rows(tool)[0] === "⋯4" && rows(tool)[1] === "5|+def main():" && tool[0].label?.line === 5, "Files: an added Python file starts at its first code, its head folded");
+  expect(rows(of(2, "file:notes"))[0] === "1|+# Notes", 'Files: a Markdown title is text, not a "#" comment');
+  const dup = of(3, "sym:dup#two");
+  expect(dup[0]?.label?.line === 41 && rows(dup).includes("41|+  return value + 1;"), "Code: an excerpt found in two hunks shows the one its header names");
+  const limit = rows(of(3, "sym:app#limit"));
+  expect(limit.includes("|-const LIMIT = 10") && limit.includes("27|+const LIMIT = 20") && !limit.some((r) => /No newline/.test(r)), 'Code: an excerpt with a "\\ No newline" marker is found');
+  expect(rows(of(3, "file:app")).includes("28|+export { LIMIT }"), "Code: a change outside the file's symbols shows under the file");
+  expect(!of(3, "sym:lock#leftpad").length && !of(3, "file:lock").length, "Code: a generated file shows no code, its symbols' excerpts included");
+  expect(ps.blocks(-2, "all").length === 1 && ps.blocks(-2, "all")[0].isPr === true, "PR: one block for the whole PR");
+}
+{
+  // Links (app/page/nav.ts): every hash key read and written in one place, checked against the data.
+  const ctx: NavContext = {
+    modes: ["map", "lanes", "pseudo"],
+    minLevel: -1,
+    maxLevel: 2,
+    hasConcept: (id) => id === "all" || id === "backend",
+    hasNode: (id) => id === "svc:a",
+    lastStep: 3,
+    hasStacks: false,
+  };
+  const st = readHash("#v=lanes&d=1&c=backend&s=svc:a&tour=1&step=2&changed=1&hide=1&stack=1", ctx);
+  expect(
+    isDeepStrictEqual(st, { mode: "lanes", level: 1, concept: "backend", selected: "svc:a", tour: true, step: 2, changedOnly: true, hideOthers: true, stacked: false }),
+    "a link's keys are read together; stack needs stacks",
+  );
+  expect(new URLSearchParams(writeHash(st, "#keep=me&z=concepts")).toString() === "keep=me&v=lanes&d=1&c=backend&s=svc%3Aa&tour=1&step=2&changed=1&hide=1", "writing a link keeps foreign keys and drops the retired z");
+  const legacy = readHash("v=tour&step=9&z=concepts", ctx);
+  expect(legacy.mode === "map" && legacy.tour && legacy.step === 3 && legacy.level === -1, "v=tour opens the Map with the tour on; z=concepts is the Concepts level; step is clamped");
+  const bad = readHash("v=patterns&d=7&c=nope&s=gone", ctx, 5);
+  expect(bad.mode === "map" && bad.level === 2 && bad.concept === "all" && bad.selected === null, "an unknown view, concept or box is dropped; a bad level falls back within range");
+  expect(readHash("v=pseudo&d=-2", ctx).level === -2 && readHash("v=map&d=-2", ctx).level === null && readHash("v=map&d=", ctx).level === null, "detail levels are checked against each view's range");
+  expect(isDeepStrictEqual(altModes({ pr: { pseudocode: "+x" } }, null), ["pseudo"]) && altModes({ pr: {} }, null).length === 0, "Pseudocode needs pr.pseudocode");
+  const ch = diffNav(st, { ...st, tour: false, step: 0 });
+  expect(ch.tour && ch.step && !ch.mode && !ch.level && !ch.filters, "a move lists exactly what it changes");
+}
+{
   const g = structuredClone(codeGraph);
   g.migration = { from: [{ tool: "old", match: "old" }], to: [{ tool: "new", match: "new" }], leftovers: { match: "(?=old)" } };
   const bad = validateGraph(g, codeWork);
@@ -219,13 +436,18 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
       ],
     ),
   );
-  expect(unwiredModel.nodeUsage("lib:new").unwired && unwiredModel.nodeUsage("lib:helper").unwired, "added library chain with only test/config callers is marked unwired");
+  const S = unwiredModel.scope;
+  const label = (m: typeof unwiredModel) => (id: string) => m.node(id)?.label ?? id;
+  expect(S.box("lib:new").unwired && S.box("lib:helper").unwired, "added library chain with only test/config callers is marked unwired");
   expect(
-    unwiredModel.nodeUsage("lib:helper").runtimeCallers.length === 0 && unwiredModel.nodeUsage("lib:helper").unwiredCallers.includes("New Lib"),
-    "unwired library callers stay out of runtimeCallers and are tracked in unwiredCallers",
+    S.box("lib:helper").callers?.runtime.length === 0 && isDeepStrictEqual(S.box("lib:helper").callers?.unwired, ["lib:new"]),
+    "unwired library callers stay out of runtime callers and are tracked as unwired callers",
   );
-  expect(unwiredModel.nodeUsage("svc:api").scopeTag === "tests & config only", "service with only test and config changes gets tests & config only tag");
-  expect(unwiredModel.prImpact().kind === "unwired-library" && unwiredModel.prImpact().headline === "No existing runtime paths changed", "PR adding only unwired libraries reports no existing runtime paths changed");
+  expect(isDeepStrictEqual(S.box("svc:api").only, ["tests", "config"]) && scopeTag(S.box("svc:api")) === "tests & config only", "service with only test and config changes gets tests & config only tag");
+  expect(
+    S.pr().kind === "unwired-library" && describePr(S.pr(), label(unwiredModel)).headline === "No existing runtime paths changed",
+    "PR adding only unwired libraries reports no existing runtime paths changed",
+  );
 
   const wiredModel = createModel(
     mk(
@@ -243,12 +465,12 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
       ],
     ),
   );
-  const wiredUsage = wiredModel.nodeUsage("lib:new");
+  const wired = wiredModel.scope.box("lib:new");
   expect(
-    !wiredUsage.unwired && wiredUsage.usageTag === "used by API" && isDeepStrictEqual(wiredUsage.runtimeCallers, ["API"]) && isDeepStrictEqual(wiredUsage.unwiredCallers, ["Dead Lib"]),
-    "added library imported by runtime service code is wired and excludes unwired libraries from runtimeCallers",
+    !wired.unwired && usageTag(wired, label(wiredModel)) === "used by API" && isDeepStrictEqual(wired.callers?.runtime, ["svc:api"]) && isDeepStrictEqual(wired.callers?.unwired, ["lib:dead"]),
+    "added library imported by runtime service code is wired and excludes unwired libraries from runtime callers",
   );
-  expect(wiredModel.prImpact().kind === "runtime", "PR with runtime service caller reports normal runtime impact");
+  expect(wiredModel.scope.pr().kind === "runtime" && describePr(wiredModel.scope.pr(), label(wiredModel)).headline === null, "PR with runtime service caller reports normal runtime impact");
 
   const docsOnlyModel = createModel(
     mk(
@@ -259,7 +481,10 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
       [],
     ),
   );
-  expect(docsOnlyModel.prImpact().kind === "non-runtime" && docsOnlyModel.prImpact().detail === "Only docs changed in this PR.", "PR changing only docs reports non-runtime impact with clean grammar");
+  expect(
+    docsOnlyModel.scope.pr().kind === "non-runtime" && describePr(docsOnlyModel.scope.pr(), label(docsOnlyModel)).detail === "Only docs changed in this PR.",
+    "PR changing only docs reports non-runtime impact with clean grammar",
+  );
 
   const documentedLibrary = createModel(
     mk(
@@ -273,8 +498,8 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
     ),
   );
   expect(
-    documentedLibrary.nodeUsage("lib:new").usageDetail === "Referenced only by docs (Handbook)." &&
-      documentedLibrary.prImpact().detail === "Adds new library New Lib with no runtime callers; referenced only by docs (Handbook).",
+    usageDetail(documentedLibrary.scope.box("lib:new"), label(documentedLibrary)) === "Referenced only by docs (Handbook)." &&
+      describePr(documentedLibrary.scope.pr(), label(documentedLibrary)).detail === "Adds new library New Lib with no runtime callers; referenced only by docs (Handbook).",
     "documentation references to an unwired library are labeled docs in usage and PR impact",
   );
 
@@ -288,7 +513,7 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
     ),
   );
   expect(
-    infraConfigOnlyModel.prImpact().kind === "non-runtime" && infraConfigOnlyModel.prImpact().detail === "Only config changed in this PR.",
+    infraConfigOnlyModel.scope.pr().kind === "non-runtime" && describePr(infraConfigOnlyModel.scope.pr(), label(infraConfigOnlyModel)).detail === "Only config changed in this PR.",
     "config-only infra root does not redundantly add infra/build to impact detail",
   );
 
@@ -302,7 +527,34 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
       [],
     ),
   );
-  expect(storagePlusTestModel.prImpact().kind === "runtime", "file-less modified storage root is treated as a changed runtime root");
+  expect(storagePlusTestModel.scope.pr().kind === "runtime", "file-less modified storage root is treated as a changed runtime root");
+
+  // File roles are one rule everywhere: a tooling dotfile or build config the graph marks "file" is config, in the
+  // skeleton, in a service's scope and in a concept's.
+  expect(
+    pathRole("libs/a/.prettierrc.mjs") === "config" && pathRole("apps/web/vite.config.ts") === "config" && pathRole("Makefile") === "config" && pathRole("src/app.ts") === "code",
+    "tooling dotfiles, x.config.ts and Makefiles are config by path",
+  );
+  const sk = buildSkeleton(
+    { ...codeWork.pr, files: [{ path: "libs/a/.prettierrc.mjs", status: "added", additions: 1, deletions: 0 }, { path: "libs/a/src/a.ts", status: "added", additions: 1, deletions: 0 }] },
+    "",
+  );
+  expect(sk.nodes.find((n) => n.path === "libs/a/.prettierrc.mjs")?.kind === "config" && sk.nodes.find((n) => n.path === "libs/a/src/a.ts")?.kind === "file", "the skeleton gives a tooling dotfile kind config");
+  const dotfileModel = createModel(
+    mk(
+      [
+        { id: "svc:api", parent: null, level: 0, kind: "service", label: "API", status: "modified", concepts: ["backend"], summary: "s" },
+        { id: "file:fmt", parent: "svc:api", level: 2, kind: "file", label: ".prettierrc.mjs", status: "modified", concepts: ["backend"], summary: "s", path: "apps/api/.prettierrc.mjs" },
+        { id: "file:test", parent: "svc:api", level: 2, kind: "test-file", label: "a.test.ts", status: "modified", concepts: ["backend"], summary: "s", path: "apps/api/a.test.ts" },
+      ],
+      [],
+    ),
+  );
+  expect(
+    dotfileModel.scope.box("svc:api").files.code === 0 && scopeTag(dotfileModel.scope.box("svc:api")) === "tests & config only" && dotfileModel.scope.pr().kind === "non-runtime",
+    'a dotfile marked kind "file" in a live service is config, not runtime code',
+  );
+  expect(isDeepStrictEqual(conceptTag(dotfileModel.scope.concept("backend")), { text: "tests & config only", warn: false }), "a concept with only tests and a tooling dotfile is tagged tests & config only");
 
   // Parent cycle must report a validation error instead of hanging in createModel().
   const cyclic = mk(
@@ -318,6 +570,150 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   expect(cyclicModel.roots.length === 1 && Boolean(cyclicModel.node("svc:a")) && Boolean(cyclicModel.node("svc:b")), "createModel breaks parent cycles and terminates cleanly");
 }
 
+{
+  // Diagram projection, layouts and framing in process (core.ts view, lanes-layout.ts, map-layout.ts with elkjs,
+  // framing.ts): what each view draws under its filters, Lanes' folding without overlaps, ELK placement, the tour camera.
+  const synth = (name: string): PrGraph => JSON.parse(readFileSync(join(work, `${name}.json`), "utf8")) as PrGraph;
+  const big = createModel(synth("dense400"));
+  // Hide others: only the lens's boxes and their context, nested under their nearest drawn ancestor.
+  let hideOk = true;
+  for (let level = big.minLevel; level <= big.maxLevel; level++) {
+    for (const c of big.concepts.slice(1)) {
+      const all = big.view({ level, concept: c.id });
+      const v = big.view({ level, concept: c.id, hideOthers: true });
+      const kept = [...all.visible].filter((id) => all.state.get(id) !== "none");
+      const nested = [...v.kids.values()].flat();
+      hideOk &&=
+        v.hideOthers &&
+        kept.length === v.visible.size &&
+        kept.every((id) => v.visible.has(id) && v.state.get(id) === all.state.get(id)) &&
+        v.edges.every((e) => v.visible.has(e.from) && v.visible.has(e.to)) &&
+        nested.length + v.roots.length === v.visible.size &&
+        v.leaves.length + v.containers.length === v.visible.size &&
+        v.containers.every((n) => v.kids.has(n.id)) &&
+        [...all.visible].every((id) => v.visible.has(id) || v.rep(id) === null || (v.visible.has(v.rep(id)!) && big.isDescendantOrSelf(id, v.rep(id)!)));
+    }
+  }
+  expect(hideOk, "Hide others keeps the lens's boxes and context, their connections and nesting, and maps the rest to a drawn ancestor");
+  expect(!big.view({ level: 1, hideOthers: true }).hideOthers, "Hide others does nothing without a concept lens");
+
+  // Lanes: every box of the view drawn (or folded into a "+N" marker) and no two drawn boxes overlapping, at every level
+  // and lens, on every synthetic graph.
+  const charW = { width: (text: string) => text.length * 7 };
+  let lanesOk = true;
+  let markers = 0;
+  let layouts = 0;
+  for (const name of ["code", "big400", "dense400", "dupes", "emptyconcept", "noedges", "single", "skip"]) {
+    const m = createModel(synth(name));
+    const lanes = createLanes(m, charW);
+    for (let level = m.minLevel; level <= m.maxLevel; level++) {
+      const base = lanes.base(m.view({ level }));
+      for (const c of m.concepts) {
+        const view = m.view({ level, concept: c.id });
+        const lg = lanes.geometry(base, view, lanes.focusOf(c.id));
+        const rs = [...lg.rects.values()];
+        layouts++;
+        markers += lg.more.size;
+        for (let i = 0; i < rs.length && lanesOk; i++) for (let j = i + 1; j < rs.length; j++) if (overlapArea(rs[i], rs[j]) > 0) lanesOk = false;
+        lanesOk &&= view.leaves.every((n) => lg.rects.has(lg.at(n.id)));
+        lanesOk &&= [...lg.more.values()].every((mk) => mk.ids.length > 1 && mk.ids.every((id) => lg.at(id) === mk.id && !lg.rects.has(id)));
+      }
+    }
+  }
+  expect(lanesOk && markers > 0, `Lanes draws every box once, with no overlaps, in ${layouts} layouts (${markers} "+N" markers)`);
+
+  // Map: ELK places every box inside its frame and no two siblings on each other; a big graph tries fewer option sets.
+  const ELK = createRequire(join(root, "package.json"))("elkjs/lib/elk.bundled.js") as new () => ElkInstance;
+  const mm = createModel(synth("big400"));
+  const sizes: MapSizes = {
+    card: (n) => ({ variant: "std", w: Math.max(156, Math.min(272, n.label.length * 8 + 92)), h: n.level === 0 ? 66 : 56, big: n.level === 0, sig: "" }),
+    text: (text) => text.length * 8,
+  };
+  for (const level of [0, 1]) {
+    const v = mm.view({ level });
+    const placed = await placeMap(v, { elk: new ELK(), stage: { uw: 1200, uh: 700 }, sizes, node: (id) => mm.node(id) });
+    let inside = true;
+    for (const [frame, kids] of v.kids) {
+      const f = placed.rects.get(frame)!;
+      for (const k of kids) {
+        const r = placed.rects.get(k)!;
+        inside &&= r.x >= f.x - 0.5 && r.y >= f.y - 0.5 && r.x + r.w <= f.x + f.w + 0.5 && r.y + r.h <= f.y + f.h + 0.5;
+      }
+    }
+    let apart = true;
+    for (const sib of [v.roots, ...v.kids.values()])
+      for (let i = 0; i < sib.length; i++) for (let j = i + 1; j < sib.length; j++) if (overlapArea(placed.rects.get(sib[i])!, placed.rects.get(sib[j])!) > 0) apart = false;
+    const tries = variantsFor(mapCost(v), mapVariants(1).length);
+    expect(
+      placed.rects.size === v.visible.size && inside && apart && placed.unrouted.length === 0 && placed.fitK.length === tries && placed.variant >= 0,
+      `Map at level ${level} (cost ${mapCost(v)}, ${tries} option set${tries === 1 ? "" : "s"}): every box placed inside its frame, siblings apart, every connection routed`,
+    );
+  }
+  expect(variantsFor(MAP_ONE_VARIANT + 1, 5) === 1 && variantsFor(MAP_VARIANT_BUDGET + 1, 5) === 2 && variantsFor(10, 5) === 5, "a big Map tries fewer ELK option sets");
+  expect(variantScore(1, 0) > variantScore(1.04, 3) && variantScore(1, 0) < variantScore(1.06, 3), "left-to-right is kept unless another option set fits 5% larger");
+
+  // Framing, on a 1000×700 stage with the Map's insets and a 200×120 minimap in its bottom-left corner.
+  const ins = { t: 70, b: 28, l: 24, r: 64 };
+  const vp = { w: 1000, h: 700, uw: 1000 - ins.l - ins.r, uh: 700 - ins.t - ins.b, ox: ins.l + (1000 - ins.l - ins.r) / 2, oy: ins.t + (700 - ins.t - ins.b) / 2, left: 0, top: 0, ins };
+  const minimap = { x: 16, y: 700 - 16 - 120, w: 200, h: 120 };
+  const bounds = { x: 0, y: 0, w: 6000, h: 4000 };
+  const frameOf = (rects: [string, Rect][]): MapFrame => ({
+    rects: new Map(rects),
+    frameSet: new Set(),
+    edges: [],
+    bounds,
+    cardIds: rects.map(([id]) => id),
+    view: { rep: (id) => (rects.some(([x]) => x === id) ? id : null) },
+  });
+  const inArea = (r: Rect, c: Camera): boolean => {
+    const b = onStage(vp, r, c);
+    return b.x >= ins.l - 0.5 && b.y >= ins.t - 0.5 && b.x + b.w <= ins.l + vp.uw + 0.5 && b.y + b.h <= ins.t + vp.uh + 0.5;
+  };
+  // A step in the map's bottom-left corner, where the minimap sits once the camera leaves part of the map out.
+  const corner: [string, Rect][] = [["a", { x: 0, y: 3880, w: 200, h: 56 }], ["b", { x: 260, y: 3900, w: 200, h: 56 }]];
+  const lay = frameOf([...corner, ["far", { x: 5800, y: 0, w: 200, h: 56 }]]);
+  // Boxes without frames or ancestors.
+  const flat = { isDescendantOrSelf: (a: string, b: string) => a === b, node: () => ({ ancestors: [] }) } as unknown as Parameters<typeof mapStepSets>[0];
+  const E = mapStepSets(flat, lay, ["a", "b"]);
+  const t = mapStepTarget(vp, lay, E, () => minimap)!;
+  expect(
+    E.top.join() === "a,b" && corner.every(([, r]) => inArea(r, t) && overlapArea(onStage(vp, r, t), minimap) === 0),
+    "a step's boxes are framed in the stage and clear of the Overview minimap",
+  );
+  expect(mapStepTarget(vp, lay, mapStepSets(flat, lay, ["gone"]), () => minimap) === null, "a step with no drawn box has no camera");
+  const whole = frameOf([["a", { x: 0, y: 0, w: 300, h: 200 }]]);
+  whole.bounds = { x: 0, y: 0, w: 300, h: 200 };
+  const fit = mapHomeTarget(vp, whole, () => true);
+  expect(fit.k >= MAP_READ_K && camShowsAll(vp, fit, whole.bounds), "a map that fits at a readable zoom opens whole");
+  const home = mapHomeTarget(vp, lay, (id) => id === "far");
+  expect(home.k === MAP_READ_K && inArea(lay.rects.get("far")!, home), "a big map opens at the readable floor over its changed boxes");
+  // Lanes: boxes that fit are shown with a margin; a spread that does not is shown from the window holding the most.
+  const board = { x: 0, y: 0, w: 5000, h: 3000 };
+  const lvp = { ...vp, ins: { t: 0, b: 0, l: 240, r: 0 }, uw: 760, uh: 700, ox: 240 + 380, oy: 350 };
+  const near: Rect[] = [{ x: 1200, y: 900, w: 240, h: 64 }, { x: 1524, y: 980, w: 240, h: 64 }];
+  const c1 = lanesShowMost(lvp, near, 1, board)!;
+  const win = (c: Camera): Rect => ({ x: c.cx - lvp.uw / 2 / c.k, y: c.cy - lvp.uh / 2 / c.k, w: lvp.uw / c.k, h: lvp.uh / c.k });
+  const holds = (w: Rect, r: Rect): boolean => r.x >= w.x - 0.5 && r.y >= w.y - 0.5 && r.x + r.w <= w.x + w.w + 0.5 && r.y + r.h <= w.y + w.h + 0.5;
+  expect(c1.k === 1 && near.every((r) => holds(win(c1), r)), "Lanes shows a step's boxes at 100% when they fit");
+  const spread: Rect[] = [{ x: 100, y: 100, w: 240, h: 64 }, { x: 4000, y: 2000, w: 240, h: 64 }, { x: 4300, y: 2100, w: 240, h: 64 }];
+  const c2 = lanesShowMost(lvp, spread, 1, board)!;
+  expect(c2.k === K_RANGE.lanes[0] && spread.slice(1).every((r) => holds(win(c2), r)) && holds(board, win(c2)), "Lanes shows the window holding most of a spread step, within the board");
+}
+
+{
+  // The review page as data (app/lib/inline.ts readPage) and the runs app/check.ts gives it, in process; and why
+  // Chrome cannot start, known before trying (app/lib/browser.ts).
+  const page = readPage(renderUnvalidated(codeGraph, join(work, "code.work")));
+  expect(isDeepStrictEqual(page.graph, codeGraph) && page.changes?.files.some((f) => f.path === "src/app.ts"), "a rendered page reads back as its graph and its change analysis");
+  const names = planRuns(page.graph!, page.changes).map((r) => r.name);
+  expect(["map-tour-walk", "lanes-tour-walk", "pseudo-code", "map-hide-others"].every((n) => names.includes(n)), "the browser check plans the tour walks, Pseudocode and the filters for a page");
+  expect(chromePreflight({ CODEX_SANDBOX: "seatbelt" }, "darwin", "25.0.0")?.kind === "sandbox", "Chrome is known not to start inside the Codex sandbox on macOS 26");
+  expect(
+    chromePreflight({}, "darwin", "25.0.0") === null && chromePreflight({ CODEX_SANDBOX: "seatbelt" }, "darwin", "24.6.0") === null && chromePreflight({ CODEX_SANDBOX: "seatbelt" }, "linux", "25.0.0") === null,
+    "outside that sandbox, or on older macOS, Chrome is tried",
+  );
+}
+
 // 3. renderer over fixtures
 const graphs = readdirSync(work)
   .filter((f) => f.endsWith(".json"))
@@ -325,27 +721,24 @@ const graphs = readdirSync(work)
   .filter((g) => !values.only || g.includes(values.only));
 const checkCode = !values.only || "code".includes(values.only);
 const checkUnwiredDom = !values.only || "unwired".includes(values.only) || "pseudo".includes(values.only);
-if (graphs.length > 0 || checkCode || checkUnwiredDom) requireChromeLaunchAccess();
 for (const g of graphs) {
   const name = g.split("/").pop()!.replace(/\.json$/, "");
   const page = join(work, `${name}.html`);
   const diffDir = join(work, `${name}.work`);
-  execFileSync(process.execPath, [join(here, "render.ts"), g, page, ...(existsSync(diffDir) ? ["--work", diffDir] : [])]);
-  try {
-    const out = execFileSync(process.execPath, [join(root, "app", "check.ts"), page, "--shots", join(work, `${name}-shots`)], { encoding: "utf8" });
-    expect(true, `${name}: ${out.trim().split("\n").pop()}`);
-  } catch (e) {
-    const out = String((e as { stdout?: string }).stdout ?? "");
-    expect(false, `${name}:\n${out.split("\n").filter((l) => !l.startsWith("ok")).join("\n")}`);
-  }
+  writeFileSync(page, renderUnvalidated(JSON.parse(readFileSync(g, "utf8")) as PrGraph, existsSync(diffDir) ? diffDir : null));
+  // A Chrome of its own for each page, as app/check.ts runs it (one browser kept through every page once hung on close).
+  const chrome = await openChromeOrExit();
+  const report = await checkReview(page, { shots: join(work, `${name}-shots`), chrome }).finally(() => chrome.close());
+  const bad = report.runs.filter((r) => r.problems.length);
+  const summary = `${report.runs.length - report.failed}/${report.runs.length} clean · screenshots in ${report.shots}`;
+  expect(!bad.length, bad.length ? `${name}:\n${[...bad.map(runLine), summary].join("\n")}` : `${name}: ${summary}`);
 }
 
 // 4. browser DOM assertions for Pseudocode (code fixture + unwired-library reachability UI)
 if (checkCode || checkUnwiredDom) {
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ channel: "chrome" });
+  const chrome = await openChromeOrExit();
+  const { page, close } = await chrome.page();
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     if (checkCode) {
       const at = async (hash: string) => {
         await page.goto(`${pathToFileURL(join(work, "code.html")).href}#${hash}`);
@@ -365,19 +758,9 @@ if (checkCode || checkUnwiredDom) {
           return { blocks, indented };
         });
       };
-      const text = (b?: { line: string; rows: string[] }[]): string => (b ?? []).flatMap((x) => x.rows).join("\n");
       const filesRes = await at("v=pseudo&d=2");
-      const app = text(filesRes.blocks["file:app"]);
-      expect(app.includes("|fold ⋯6 changed lines folded") && !app.includes("|  c,"), "Files: imports spread over lines without semicolons fold, and the fold counts them");
-      expect(text(filesRes.blocks["file:tool"]).startsWith("|fold ⋯4 changed lines folded\n5|def main():") && filesRes.blocks["file:tool"][0].line === ":5", "Files: an added Python file starts at its first code, its head folded");
-      expect(text(filesRes.blocks["file:notes"]).startsWith("1|# Notes"), 'Files: a Markdown title is text, not a "#" comment');
       expect(filesRes.indented === 0, "Files: indentation is padding, not leading spaces");
-      const code = await at("v=pseudo&d=3");
-      expect(code.blocks["sym:dup#two"]?.[0].line === ":41" && text(code.blocks["sym:dup#two"]).includes("41|return value + 1;"), "Code: an excerpt found in two hunks shows the one its header names");
-      const limit = text(code.blocks["sym:app#limit"]);
-      expect(limit.includes("|const LIMIT = 10") && limit.includes("27|const LIMIT = 20") && !/No newline/.test(limit), 'Code: an excerpt with a "\\ No newline" marker is found');
-      expect(text(code.blocks["file:app"]).includes("28|export { LIMIT }"), "Code: a change outside the file's symbols shows under the file");
-      expect(!code.blocks["sym:lock#leftpad"] && !code.blocks["file:lock"], "Code: a generated file shows no code, its symbols' excerpts included");
+      expect(filesRes.blocks["file:tool"]?.[0].line === ":5", "Files: a code block's label shows the line its first code row is on");
     }
     if (checkUnwiredDom) {
       const unwiredGraphPath = join(work, "unwired-dom.json");
@@ -419,7 +802,7 @@ if (checkCode || checkUnwiredDom) {
         highlights: [{ title: "Standalone library", description: "No runtime callers yet.", nodeIds: ["lib:analysis"], evidence: [] }],
       };
       writeFileSync(unwiredGraphPath, JSON.stringify(unwiredGraph));
-      execFileSync(process.execPath, [join(here, "render.ts"), unwiredGraphPath, unwiredPagePath]);
+      writeFileSync(unwiredPagePath, renderUnvalidated(unwiredGraph));
       const openAt = async (hash: string) => {
         await page.goto(`${pathToFileURL(unwiredPagePath).href}#${hash}`);
         await page.waitForFunction(() => document.body.dataset.ready);
@@ -494,7 +877,8 @@ if (checkCode || checkUnwiredDom) {
       expect(svcHint.includes("Only tests & config changed"), "Inspector DOM: explains tests & config only service");
     }
   } finally {
-    await browser.close();
+    await close();
+    await chrome.close();
   }
 }
 

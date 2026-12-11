@@ -1,11 +1,13 @@
 /* UI of the interactive PR review: the Map and Lanes views with the tour (the story steps, stepped through over either
  * view's own diagram), the detail slider, concept dial and inspector; with pseudocode in the graph the zoomable
  * Pseudocode mode; with a change analysis also the Patterns and Migration modes, the Map's Concepts level and stacked
- * boxes, and the diff drawer. Bundled with core.ts by Vite and inlined by app/build.ts. */
+ * boxes, and the diff drawer. Bundled with core.ts by Vite and inlined by app/build.ts. The DOM-free parts live beside
+ * it: what each view shows (core.ts), the layouts (map-layout.ts, lanes-layout.ts, geometry.ts), the camera framing
+ * (framing.ts), links (nav.ts), Pseudocode blocks (pseudocode.ts) and runtime scope (scope.ts). */
+import { lineClass } from "../lib/change-rules.ts";
 import type { AnalyzedFile, AutoRepeat, ConfigPair, MigrationSwap } from "../lib/change-types.ts";
 import { FILE_KINDS as PR_FILE_KINDS, type LineCounts, type Status, type Verdict } from "../pr-graph.ts";
 import type {
-  AltMode,
   AnimBoxState,
   AnimCardState,
   AnyLayout,
@@ -15,11 +17,9 @@ import type {
   CardDims,
   ChannelBand,
   ColoredPattern,
-  CubicSeg,
   DrawerEl,
   EdgeGeo,
   EdgeLabelInfo,
-  ElkNode,
   FocusTagItem,
   HighlightStep,
   Insets,
@@ -27,28 +27,18 @@ import type {
   LabelState,
   LaneBand,
   LaneBase,
-  LaneBaseLane,
-  LaneDef,
-  LaneEdge,
-  LaneGeometry,
   LaneHeadEl,
-  LaneItem,
   LanesLayout,
   LanesStepSets,
   LayoutQuery,
   LayoutRect,
   MapLabelItem,
   MapLayout,
-  MapProjection,
   MapStepSets,
-  Mode,
   ModeInfo,
   MoreMarker,
   Point,
   PsAnchor,
-  PsAnyRow,
-  PsBlock,
-  PsDiffRow,
   Rect,
   Scene,
   SceneCardEl,
@@ -69,6 +59,24 @@ import {
   type ModelNode,
   type StatusCounts,
 } from "./core.ts";
+import { altModes, diffNav, levelRange as detailRange, readHash, writeHash as writeNavHash, type AltMode, type Mode, type NavContext, type NavState } from "./nav.ts";
+import {
+  camShowsAll,
+  fitTarget,
+  kClamp as clampZoom,
+  lanesClamp as clampLanes,
+  lanesShowMost,
+  lanesStepSets,
+  MAP_READ_K,
+  mapHomeTarget,
+  mapStepSets,
+  mapStepTarget,
+} from "./framing.ts";
+import { bezAt, bezTangent, curveEdgeGeometry, overlapArea, polyGeometry } from "./geometry.ts";
+import { bandY, createLanes, isMore, LC, lanesEdgeGeometry } from "./lanes-layout.ts";
+import { mapCost, placeMap, WARM_MAP_BUDGET, type MapSizes } from "./map-layout.ts";
+import { createPseudocode, type PsBlock } from "./pseudocode.ts";
+import { conceptTag, describePr, rolesText, scopeTag, UNWIRED_TAG, usageDetail, usageTag } from "./scope.ts";
 
 window.PRG = PRG;
 const P = PRG;
@@ -117,18 +125,13 @@ const own = <V>(o: Record<string, V>, k: string | null | undefined): V | undefin
 const glyph = (s: string): string => own(ST, s)?.glyph ?? "·";
 const KIND_LABEL: Record<string, string> = { "component-group": "component group", "test-file": "test file", stack: "repeated change", "stack-group": "repeated changes", concept: "concept" };
 const kindLabel = (k: string): string => own(KIND_LABEL, k) || k;
+/** A node's label by id, for the scope wording (app/page/scope.ts). */
+const labelOf = (id: string): string => model.node(id)?.label ?? id;
 const edgeKindLabel = (k: string): string => own(P.EDGE_KIND_LABEL, k) || k;
 const FILE_KINDS = new Set<string>(PR_FILE_KINDS);
 const STRUCT_KINDS = new Set<string>(["imports", "tests", "deploys", "configures"]);
-/** A pseudocode diff from the graph ("+", "-" or " " before each line), or null. */
-const pseudoOf = (x: unknown): string | null => (typeof x === "string" && x.trim() ? x : null);
-/** Modes drawn over the stage instead of a diagram: Pseudocode (when the graph carries pr.pseudocode), and with a
- *  change analysis Patterns (named patterns, or deleted configs beside their replacements) and Migration. */
-const ALT_MODES: AltMode[] = [
-  ...(pseudoOf(pr.pseudocode) ? (["pseudo"] as const) : []),
-  ...(CH && (CH.patterns.length || CH.pairs.length) ? (["patterns"] as const) : []),
-  ...(CH && CH.migration && CH.migration.swaps.length ? (["migration"] as const) : []),
-];
+/** Modes drawn over the stage instead of a diagram, as far as the data supports them (app/page/nav.ts). */
+const ALT_MODES: AltMode[] = altModes(model.data, CH);
 const MODES: Mode[] = ["map", "lanes", ...ALT_MODES];
 const MODE_INFO: Record<Mode, ModeInfo> = {
   map: { label: "Map", key: "M", hint: "nested architecture map", short: "architecture" },
@@ -262,11 +265,12 @@ const MODE_BY_KEY: Record<string, Mode> = {
 
   // ---------- views ----------
   const viewCache = new Map<string, CachedView>();
-  function getView(level: number, concept: string, includeContext = true, stacked = false): CachedView {
-    const k = level + "|" + concept + "|" + (includeContext ? 1 : 0) + "|" + (stacked ? 1 : 0);
+  function getView(level: number, concept: string, includeContext = true, stacked = false, hideOthers = false): CachedView {
+    const hide = hideOthers && concept !== "all";
+    const k = level + "|" + concept + "|" + (includeContext ? 1 : 0) + "|" + (stacked ? 1 : 0) + "|" + (hide ? 1 : 0);
     let v = viewCache.get(k);
     if (!v) {
-      const base = model.view({ level, concept, includeContext, stacked });
+      const base = model.view({ level, concept, includeContext, stacked, hideOthers: hide });
       v = { ...base, emap: new Map(base.edges.map((e) => [e.id, e])) };
       viewCache.set(k, v);
     }
@@ -290,45 +294,39 @@ const MODE_BY_KEY: Record<string, Mode> = {
     { level: 2, label: "Files", hint: "Each changed file: its pseudocode, or its code" },
     { level: 3, label: "Code", hint: "The changed code of each symbol or file" },
   ];
-  const levelRange = (mode: Mode = S.mode): { min: number; max: number; stops: LevelInfo[] } =>
-    mode === "pseudo" ? { min: -2, max: 3, stops: PS_LEVELS } : { min: model.minLevel, max: model.maxLevel, stops: model.levels };
+  const levelRange = (mode: Mode = S.mode): { min: number; max: number; stops: LevelInfo[] } => ({ ...detailRange(mode, model), stops: mode === "pseudo" ? PS_LEVELS : model.levels });
   const levelLabel = (L: number, mode: Mode = S.mode): LevelInfo => (mode === "pseudo" ? PS_LEVELS.find((l) => l.level === L) || PS_LEVELS[0] : P.levelInfo(L));
 
-  // ---------- state (hash: v, d, c, s, tour, step, changed, hide, stack) ----------
-  // The tour is not a view: tour=1 turns it on over Map or Lanes. Links from before (v=tour) open the Map with it on.
-  const hs = P.hashState.read();
-  const isMode = (v: string | undefined): v is Mode => !!v && (MODES as string[]).includes(v);
-  const mode0: Mode = isMode(hs.raw.v) ? hs.raw.v : "map";
-  const tourIn = (raw: Record<string, string>): boolean => raw.tour === "1" || raw.v === "tour";
-  const range0 = levelRange(mode0);
-  const S: AppState = {
-    mode: mode0,
-    level: hs.detail !== null && Number.isInteger(hs.detail) && hs.detail >= range0.min && hs.detail <= range0.max ? hs.detail : hs.raw.z === "concepts" ? model.minLevel : null,
-    concept: hs.concept && model.conceptById.has(hs.concept) ? hs.concept : "all",
-    selected: hs.selected && model.nodes.has(hs.selected) ? hs.selected : null,
-    edgeSel: null, // Map and Lanes: a selected connection (not in the hash)
-    tour: tourIn(hs.raw), // the story rail is on (shown in Map and Lanes; kept, hidden, in the other views)
-    step: clamp(parseInt(hs.raw.step, 10) || 0, 0, LAST),
-    playing: false,
-    hover: null,
-    hoverEdge: null,
-    changedOnly: hs.raw.changed === "1", // Map
-    hideOthers: hs.raw.hide === "1", // Map
-    stacked: hs.raw.stack === "1" && model.stacks.length > 0, // Map: repeated files drawn as one stack box each
+  // ---------- state, and the link that carries it (app/page/nav.ts: v, d, c, s, tour, step, changed, hide, stack) ----------
+  // The tour is not a view: tour=1 turns it on over Map or Lanes (kept, hidden, in the other views). Links from before
+  // (v=tour) open the Map with it on. The connection selected in Map or Lanes, autoplay and hover stay out of the link.
+  const NAV: NavContext = {
+    modes: MODES,
+    minLevel: model.minLevel,
+    maxLevel: model.maxLevel,
+    hasConcept: (id) => model.conceptById.has(id),
+    hasNode: (id) => model.nodes.has(id),
+    lastStep: LAST,
+    hasStacks: model.stacks.length > 0,
   };
+  const S: AppState = { ...readHash(location.hash, NAV), edgeSel: null, playing: false, hover: null, hoverEdge: null };
+  const navState = (): NavState => ({
+    mode: S.mode,
+    level: S.level,
+    concept: S.concept,
+    selected: S.selected,
+    tour: S.tour,
+    step: S.step,
+    changedOnly: S.changedOnly,
+    hideOthers: S.hideOthers,
+    stacked: S.stacked,
+  });
+  /** While a link is being applied (onHashChange), the steps it takes do not write the link; it is written once after. */
+  let hashHeld = 0;
   function writeHash(): void {
-    P.hashState.write({
-      v: S.mode,
-      detail: S.level,
-      concept: S.concept,
-      selected: S.selected,
-      tour: S.tour ? 1 : null,
-      step: S.step,
-      changed: S.changedOnly ? 1 : null,
-      hide: S.hideOthers ? 1 : null,
-      stack: S.stacked ? 1 : null,
-      z: null, // retired: the Concepts level is d=-1
-    });
+    if (hashHeld) return;
+    const next = writeNavHash(navState(), location.hash);
+    history.replaceState(null, "", next ? `#${next}` : location.pathname + location.search);
   }
 
   // ---------- layouts: one per mode, cached by what each one depends on ----------
@@ -348,7 +346,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       p = !elk && st.mode !== "lanes"
         ? Promise.reject(new Error(NO_ENGINE))
         : st.mode === "map"
-          ? computeMapLayout(projectMap(st))
+          ? computeMapLayout(mapView(st), key)
           : Promise.resolve().then(() => computeLanesLayout(st.level, st.concept));
       p = p.then((lay) => {
         lay.key = key;
@@ -392,196 +390,42 @@ const MODE_BY_KEY: Record<string, Mode> = {
   }
 
   // ---------- Map layout: one nested ELK graph (service ⊃ module ⊃ file ⊃ symbol), ELK-routed orthogonal edges ----------
-  /** What is on the map: the view at this level, minus unchanged context ("Changed only") and minus boxes outside the
-   *  concept lens ("Hide others"). Containers whose children all drop out become boxes. */
-  function projectMap(st: LayoutQuery | AppState): MapProjection {
-    const q: LayoutQuery = { mode: st.mode, level: st.level ?? model.maxLevel, concept: st.concept, changedOnly: st.changedOnly, hideOthers: st.hideOthers, stacked: st.stacked };
-    const v = getView(q.level, q.concept, !q.changedOnly, q.stacked);
-    const hide = q.hideOthers && q.concept !== "all";
-    const visible = new Set<string>();
-    for (const n of v.nodes) if (!hide || v.state.get(n.id) !== "none") visible.add(n.id);
-    const kids = new Map<string, string[]>();
-    const roots: string[] = [];
-    for (const n of v.nodes) {
-      if (!visible.has(n.id)) continue;
-      let p: string | null = null;
-      for (let i = n.ancestors.length - 1; i >= 0; i--)
-        if (visible.has(n.ancestors[i])) {
-          p = n.ancestors[i];
-          break;
-        }
-      if (p) {
-        let list = kids.get(p);
-        if (!list) kids.set(p, (list = []));
-        list.push(n.id);
-      } else roots.push(n.id);
-    }
-    const edges = v.edges.filter((e) => visible.has(e.from) && visible.has(e.to));
-    return { st: q, v, visible, kids, roots, isContainer: new Set(kids.keys()), edges };
+  /** What is on the map: the view at this level, minus unchanged context ("Changed only") and, under a lens, minus the
+   *  boxes outside it ("Hide others"). Without Hide others the lens only fades boxes, so the map is the "all" view and
+   *  one layout serves every lens. */
+  function mapView(st: LayoutQuery | AppState): CachedView {
+    const hide = st.hideOthers && st.concept !== "all";
+    return getView(st.level ?? model.maxLevel, hide ? st.concept : "all", !st.changedOnly, st.stacked, hide);
   }
-  /** Rough cost of one ELK run on a Map projection (boxes, frames and connections; ELK's time grows with all three). */
-  function mapCost(proj: MapProjection): number {
-    return proj.visible.size + 2 * proj.edges.length;
-  }
-  // One ELK run costs about 0.7 ms per cost unit on a big graph (424 boxes at Modules: cost 426, ~280 ms a run). Real PR
-  // graphs stay under 300 and keep every option set. Above that a Map layout tries the first two (above 900, the first
-  // only), and warm() leaves the level for when it is asked for.
-  const MAP_VARIANT_BUDGET = 300;
-  const MAP_ONE_VARIANT = 900;
-  const WARM_MAP_BUDGET = 300;
-  // Spacing must be set on every compound node: ELK does not inherit it from the root. Wider than Blueprint's so the
-  // cards and cross-service pipes fit.
-  const MAP_SPACING: Record<string, string> = {
-    "elk.spacing.nodeNode": "14",
-    "elk.layered.spacing.nodeNodeBetweenLayers": "26",
-    "elk.spacing.edgeNode": "11",
-    "elk.spacing.edgeEdge": "9",
-    "elk.layered.spacing.edgeNodeBetweenLayers": "11",
-    "elk.layered.spacing.edgeEdgeBetweenLayers": "9",
+  /** The Map's box sizes, measured with the page's fonts. */
+  const MAP_SIZES: MapSizes = {
+    card: cardDims,
+    text: (text, style) => measure(text, style === "title0" ? F.f0 : style === "title" ? F.fn : F.fl),
   };
-  function mapOptions(extra: Record<string, string>): Record<string, string> {
-    return Object.assign(
-      {
-        "elk.algorithm": "layered",
-        "elk.direction": "RIGHT",
-        "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-        "elk.edgeRouting": "ORTHOGONAL",
-        "elk.json.shapeCoords": "ROOT",
-        "elk.json.edgeCoords": "ROOT",
-        "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
-        "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
-        // Root only: on compound nodes this option crashes elkjs 0.12.1.
-        "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
-        "elk.spacing.componentComponent": "30",
-        "elk.padding": "[top=16,left=16,bottom=16,right=16]",
-      },
-      MAP_SPACING,
-      extra,
-    );
-  }
-  function mapGraph(proj: MapProjection, opts: Record<string, string>): { graph: ElkNode; dims: Map<string, CardDims>; depthOf: Map<string, number> } {
-    const dims = new Map<string, CardDims>();
-    const depthOf = new Map<string, number>();
-    const mk = (id: string, depth: number): ElkNode => {
-      depthOf.set(id, depth);
-      const n = model.node(id)!;
-      if (proj.isContainer.has(id)) {
-        const lines = P.fmtLines(n.linesTotal);
-        const minW = Math.round(Math.min(460, measure(n.label, depth === 0 ? F.f0 : F.fn) + 96 + (lines ? measure(lines, F.fl) + 24 : 0)));
-        return {
-          id,
-          layoutOptions: {
-            ...MAP_SPACING,
-            "elk.padding": `[top=${depth === 0 ? 54 : 46},left=12,bottom=12,right=12]`,
-            "elk.nodeSize.constraints": "MINIMUM_SIZE",
-            "elk.nodeSize.minimum": `(${minW},80)`,
-          },
-          children: (proj.kids.get(id) ?? []).map((c) => mk(c, depth + 1)),
-        };
-      }
-      const d = cardDims(n);
-      dims.set(id, d);
-      return { id, width: d.w, height: d.h };
-    };
-    const graph: ElkNode = {
-      id: "__root",
-      layoutOptions: opts,
-      children: proj.roots.map((r) => mk(r, 0)),
-      edges: proj.edges.map((e) => ({ id: e.id, sources: [e.from], targets: [e.to] })),
-    };
-    return { graph, dims, depthOf };
-  }
-  /** Root option sets tried for the Map, Blueprint's left-to-right flow first. Wrapping folds long layer chains into rows
-   *  shaped like the stage; top-down suits tall graphs. None depends on the concept, so the lens never moves a box. */
-  function mapVariants(aspect: number): Record<string, string>[] {
-    const asp = aspect.toFixed(2);
-    return [
-      {},
-      { "elk.layered.wrapping.strategy": "SINGLE_EDGE", "elk.layered.wrapping.cutting.strategy": "ARD", "elk.aspectRatio": asp },
-      { "elk.layered.wrapping.strategy": "MULTI_EDGE", "elk.aspectRatio": asp },
-      { "elk.direction": "DOWN" },
-      { "elk.direction": "DOWN", "elk.layered.wrapping.strategy": "MULTI_EDGE", "elk.aspectRatio": asp },
-    ];
-  }
-  async function runMapElk(
-    proj: MapProjection,
-    extra: Record<string, string>,
-  ): Promise<{ built: ReturnType<typeof mapGraph>; res: ElkNode } | null> {
-    for (const fallback of [{}, { "elk.layered.considerModelOrder.strategy": "NONE" }] as Record<string, string>[]) {
-      const built = mapGraph(proj, mapOptions({ ...extra, ...fallback }));
-      try {
-        return { built, res: await elk!.layout(built.graph) };
-      } catch {
-        /* try the next option set */
-      }
-    }
-    return null;
-  }
-  async function computeMapLayout(proj: MapProjection): Promise<MapLayout> {
+  async function computeMapLayout(view: CachedView, key: string): Promise<MapLayout> {
     const t0 = performance.now();
-    // Keep whichever option set fits the stage at the largest zoom; left-to-right wins unless another is 5% better. The
-    // stage is measured without the story rail, so turning the tour on or off never changes the Map's layout.
+    // The stage is measured without the story rail, so turning the tour on or off never changes the Map's layout.
     const vp = viewport("map", true);
-    const fitK = (r: ElkNode): number => Math.min(vp.uw / (r.width || 1), vp.uh / (r.height || 1));
-    let best: { built: ReturnType<typeof mapGraph>; res: ElkNode; score: number; k: number; variant: number } | null = null;
-    const tried: number[] = [];
-    const vms: number[] = [];
-    const variants = mapVariants(vp.uw / vp.uh);
-    // A big graph tries only the first variants: each one is a full ELK run on the main thread.
-    const cost = mapCost(proj);
-    const nVariants = cost > MAP_ONE_VARIANT ? 1 : cost > MAP_VARIANT_BUDGET ? 2 : variants.length;
-    for (const [i, extra] of variants.slice(0, nVariants).entries()) {
-      const tv = performance.now();
-      const out = await runMapElk(proj, extra);
-      vms.push(Math.round(performance.now() - tv));
-      if (!out) continue;
-      const k = fitK(out.res);
-      tried.push(+k.toFixed(3));
-      const score = k * (i === 0 ? 1.05 : 1);
-      if (!best || score > best.score) best = { ...out, score, k, variant: i };
-    }
-    let res = best ? best.res : null;
-    let built = best ? best.built : null;
-    if (!res || !built) {
-      // Last resort: lay the boxes out without edges; the connections are then drawn as curves, without routes.
-      console.warn(`Map: ELK could not lay out ${layoutKey(proj.st)} with edges; boxes were laid out alone and connections drawn as curves.`);
-      built = mapGraph(proj, mapOptions({}));
-      built.graph.edges = [];
-      res = await elk!.layout(built.graph);
-    }
-    const rects = new Map<string, LayoutRect>();
-    const frameIds: string[] = [];
-    const cardIds: string[] = [];
-    (function walk(k: ElkNode): void {
-      for (const c of k.children || []) {
-        rects.set(c.id, { x: c.x ?? 0, y: c.y ?? 0, w: c.width ?? 0, h: c.height ?? 0, depth: built.depthOf.get(c.id) || 0 });
-        (proj.isContainer.has(c.id) ? frameIds : cardIds).push(c.id);
-        walk(c);
-      }
-    })(res);
-    const routes = new Map<string, Point[]>();
-    for (const e of res.edges || []) {
-      const pts: Point[] = [];
-      for (const s of e.sections || []) pts.push(s.startPoint, ...(s.bendPoints || []), s.endPoint);
-      if (pts.length >= 2) routes.set(e.id, pts.map((p) => ({ x: p.x, y: p.y })));
-    }
-    // Cross-service edges on top of in-process ones. An edge ELK did not route (every edge, after the last resort) keeps
-    // its place as a curve between its boxes.
-    const edges = proj.edges.filter((e) => rects.has(e.from) && rects.has(e.to)).sort((a, b) => (a.remote === b.remote ? 0 : a.remote ? 1 : -1));
-    const unrouted = edges.filter((e) => !routes.has(e.id));
+    const placed = await placeMap(view, {
+      elk: elk!,
+      stage: vp,
+      sizes: MAP_SIZES,
+      node: (id) => model.node(id),
+      onFallback: () => console.warn(`Map: ELK could not lay out ${key} with edges; boxes were laid out alone and connections drawn as curves.`),
+    });
+    const { rects, edges, routes, unrouted } = placed;
     const lay = finishLayout<MapLayout>({
       mode: "map",
-      level: proj.st.level,
-      view: proj.v,
-      proj,
+      level: view.level,
+      view,
       rects,
-      dims: built.dims,
-      cardIds,
-      frameIds,
+      dims: placed.dims,
+      cardIds: placed.cardIds,
+      frameIds: placed.frameIds,
       edges,
-      bounds: { x: 0, y: 0, w: res.width || 100, h: res.height || 100 },
-      variant: best ? best.variant : -1,
-      fill: 0,
+      bounds: placed.bounds,
+      variant: placed.variant,
+      fill: placed.fill,
     });
     const curves = unrouted.length ? curveEdgeGeometry(unrouted, (id) => rects.get(id)) : new Map<string, EdgeGeo>();
     lay.geo = new Map<string, EdgeGeo>();
@@ -591,99 +435,21 @@ const MODE_BY_KEY: Record<string, Mode> = {
     }
     lay.liveGeo = null; // ELK routes do not follow a morph: edges fade out and come back when the boxes land
     lay.ms = performance.now() - t0;
-    lay.variant = best ? best.variant : -1;
     // Diagnostics (as Blueprint's window.__blueprint): fitted zoom of each option set, in mapVariants order, and timings.
-    let cardArea = 0;
-    for (const id of cardIds) {
-      const r = rects.get(id)!;
-      cardArea += r.w * r.h;
-    }
     window.__mapLayouts = Object.assign(window.__mapLayouts || {}, {
-      [layoutKey(proj.st)]: { variant: lay.variant, fitK: tried, ms: Math.round(lay.ms), vms, cost: mapCost(proj), fill: +(cardArea / Math.max(1, lay.bounds.w * lay.bounds.h)).toFixed(3), unrouted: unrouted.length },
+      [key]: { variant: lay.variant, fitK: placed.fitK, ms: Math.round(lay.ms), vms: placed.vms, cost: mapCost(view), fill: +placed.fill.toFixed(3), unrouted: unrouted.length },
     });
-    lay.fill = cardArea / Math.max(1, lay.bounds.w * lay.bounds.h);
     return lay;
-  }
-  /** ELK's orthogonal route as edge geometry: rounded corners, the line stopping where the arrowhead starts. */
-  function polyGeometry(e: AggregatedEdge, pts: Point[]): EdgeGeo {
-    const alen = e.remote ? 12.5 : 10;
-    const n = pts.length;
-    const tip = pts[n - 1];
-    const prev = pts[n - 2];
-    const sl = Math.hypot(tip.x - prev.x, tip.y - prev.y) || 1;
-    const dir = { x: (tip.x - prev.x) / sl, y: (tip.y - prev.y) / sl };
-    const trim = Math.min(alen, Math.max(0, sl - 1));
-    const line = pts.slice(0, n - 1).concat([{ x: tip.x - dir.x * trim, y: tip.y - dir.y * trim }]);
-    // Label spots: segment midpoints (and thirds of long runs), horizontal runs first, as Blueprint placed its tags.
-    const cands: { x: number; y: number; score: number }[] = [];
-    for (let i = 1; i < line.length; i++) {
-      const a = line[i - 1];
-      const b = line[i];
-      const len = Math.hypot(b.x - a.x, b.y - a.y);
-      if (len < 24) continue;
-      const horiz = Math.abs(b.y - a.y) < 1;
-      const fr = len > 130 ? [0.5, 0.28, 0.72] : [0.5];
-      for (const f of fr) cands.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, score: len * (horiz ? 1.7 : 1) * (f === 0.5 ? 1 : 0.75) });
-    }
-    if (!cands.length) cands.push({ x: (line[0].x + tip.x) / 2, y: (line[0].y + tip.y) / 2, score: 0 });
-    cands.sort((p, q) => q.score - p.score);
-    return { segs: roundedSegs(line, 12), tip, dir, alen, cands: cands.slice(0, 9).map((c, i) => ({ x: c.x, y: c.y, base: i * 8 })) };
-  }
-  const pt = (x: number, y: number): Point => ({ x, y });
-  function lineSeg(a: Point, b: Point): CubicSeg {
-    return { p0: a, c1: pt(a.x + (b.x - a.x) / 3, a.y + (b.y - a.y) / 3), c2: pt(a.x + (2 * (b.x - a.x)) / 3, a.y + (2 * (b.y - a.y)) / 3), p3: b };
-  }
-  function quadSeg(a: Point, c: Point, b: Point): CubicSeg {
-    return { p0: a, c1: pt(a.x + (2 * (c.x - a.x)) / 3, a.y + (2 * (c.y - a.y)) / 3), c2: pt(b.x + (2 * (c.x - b.x)) / 3, b.y + (2 * (c.y - b.y)) / 3), p3: b };
-  }
-  function roundedSegs(pts: Point[], R: number): CubicSeg[] {
-    const segs: CubicSeg[] = [];
-    let cur = pts[0];
-    for (let i = 1; i < pts.length - 1; i++) {
-      const p0 = pts[i - 1];
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      const d1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-      const d2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-      const rr = Math.min(R, d1 / 2, d2 / 2);
-      if (rr < 0.5) {
-        segs.push(lineSeg(cur, p1));
-        cur = p1;
-        continue;
-      }
-      const a = pt(p1.x + ((p0.x - p1.x) / d1) * rr, p1.y + ((p0.y - p1.y) / d1) * rr);
-      const b = pt(p1.x + ((p2.x - p1.x) / d2) * rr, p1.y + ((p2.y - p1.y) / d2) * rr);
-      segs.push(lineSeg(cur, a), quadSeg(a, p1, b));
-      cur = b;
-    }
-    segs.push(lineSeg(cur, pts[pts.length - 1]));
-    return segs;
   }
 
   // ---------- Lanes layout: one swimlane per concept, columns by dependency rank, barycentre ordering ----------
-  const LC = {
-    BOX_W: 240, BOX_H: 64, PORT_H: 50, COL_GAP: 84, ROW_GAP: 12, PAD_X: 32, PAD_R: 64, LANE_PAD: 18, STRIP_H: 44, TOP_H: 48,
-    EMPTY_H: 58, BOTTOM: 110, PIP: 11, CHIP_H: 24, STRIP_GAP: 5, FIT_COLS: 4, NARROW: 56, MORE_H: 16,
-  };
-  /** Lanes' "+N" markers have ids no node can have. */
-  const MORE_PREFIX = "+more:";
-  const isMore = (id: unknown): id is string => typeof id === "string" && id.startsWith(MORE_PREFIX);
-  const COL_PITCH = LC.BOX_W + LC.COL_GAP;
-  const ROW_PITCH = LC.BOX_H + LC.ROW_GAP;
   // Lanes' pinned lane headers: 240px wide; on a narrow stage (the tour's rail beside the side panel on a small window)
   // 160px with titles only, so the board keeps room. The stylesheet's container query on .stage uses the same width.
   const LRAIL_W = 240;
   const LRAIL_NARROW_W = 160;
   const NARROW_STAGE = 700;
   const lrailW = (stageW: number): number => (stageW < NARROW_STAGE ? LRAIL_NARROW_W : LRAIL_W);
-  const laneDefs: LaneDef[] = model.concepts
-    .filter((c) => c.id !== "all")
-    .map((c, i) => ({ key: c.id, label: c.label, description: c.description, idx: i, concept: true }));
-  const OTHER_LANE: LaneDef = { key: "__other", label: "Other", description: "Boxes with no concept tag.", idx: laneDefs.length, concept: false };
-  const allLaneDefs: LaneDef[] = [...laneDefs, OTHER_LANE];
-  const laneIdxOf = new Map<string, number>(laneDefs.map((l) => [l.key, l.idx]));
-  const laneOf = (n: ModelNode): number => (n.primaryConcept && laneIdxOf.has(n.primaryConcept) ? laneIdxOf.get(n.primaryConcept)! : OTHER_LANE.idx);
-  const ordIndex = new Map<string, number>([...model.nodes.keys()].map((id, i) => [id, i]));
+  const lanes = createLanes(model, { width: (text, style) => measure(text, style === "chip" ? F.chip : F.more) });
   const emptyCounts = (): StatusCounts => ({ added: 0, modified: 0, removed: 0, unchanged: 0 });
   /** Breadcrumb that fits one line: keeps the nearest container whole, shortens the service first, drops middles. */
   function crumbText(n: ModelNode, W: number): string {
@@ -713,395 +479,20 @@ const MODE_BY_KEY: Record<string, Mode> = {
     }
     return kindLabel(n.kind) + (n.language && n.level >= 2 ? ` · ${n.language}` : "");
   }
-  const chipWCache = new Map<string, number>();
-  function chipW(n: ModelNode): number {
-    if (!chipWCache.has(n.id)) chipWCache.set(n.id, Math.max(48, Math.min(170, Math.ceil(measure(n.label, F.chip) + 36))));
-    return chipWCache.get(n.id)!;
-  }
-  /** Ranks, shared columns and barycentre order (per level, independent of the focused concept). */
-  function computeLaneBase(view: CachedView): LaneBase {
-    const items = new Map<string, LaneItem>();
-    const add = (n: ModelNode, port: boolean): void => {
-      items.set(n.id, { id: n.id, node: n, port, lane: laneOf(n), ord: ordIndex.get(n.id) ?? 0 });
-    };
-    view.leaves.forEach((n) => add(n, false));
-    for (const e of view.edges) for (const id of [e.from, e.to]) {
-      const nd = model.node(id);
-      if (!items.has(id) && nd) add(nd, true);
-    }
-    const list = [...items.values()].sort((a, b) => a.ord - b.ord);
-    for (const it of list) if (it.port) it.inside = view.leaves.filter((l) => l.ancestors.includes(it.id)).length;
-    const edges = view.edges.filter((e) => items.has(e.from) && items.has(e.to));
-    const out = new Map<string, AggregatedEdge[]>(list.map((it) => [it.id, []]));
-    const nbrs = new Map<string, string[]>(list.map((it) => [it.id, []]));
-    for (const e of edges) {
-      out.get(e.from)!.push(e);
-      nbrs.get(e.from)!.push(e.to);
-      nbrs.get(e.to)!.push(e.from);
-    }
-    // break cycles (DFS back edges)
-    const mark = new Map<string, number>();
-    const back = new Set<string>();
-    const dfs = (v: string): void => {
-      mark.set(v, 1);
-      for (const e of out.get(v)!) {
-        const m = mark.get(e.to);
-        if (m === 1) back.add(e.id);
-        else if (!m) dfs(e.to);
-      }
-      mark.set(v, 2);
-    };
-    list.forEach((it) => {
-      if (!mark.get(it.id)) dfs(it.id);
-    });
-    const succ = new Map<string, string[]>(list.map((it) => [it.id, []]));
-    const pred = new Map<string, string[]>(list.map((it) => [it.id, []]));
-    for (const e of edges)
-      if (!back.has(e.id)) {
-        succ.get(e.from)!.push(e.to);
-        pred.get(e.to)!.push(e.from);
-      }
-    // longest path ranks
-    const indeg = new Map<string, number>(list.map((it) => [it.id, pred.get(it.id)!.length]));
-    const topo = list.filter((it) => !indeg.get(it.id)).map((it) => it.id);
-    for (let i = 0; i < topo.length; i++)
-      for (const w of succ.get(topo[i])!) {
-        const nextDeg = indeg.get(w)! - 1;
-        indeg.set(w, nextDeg);
-        if (!nextDeg) topo.push(w);
-      }
-    const rank = new Map<string, number>(list.map((it) => [it.id, 0]));
-    for (const v of topo) for (const w of succ.get(v)!) rank.set(w, Math.max(rank.get(w)!, rank.get(v)! + 1));
-    // pull pure sources right next to their first consumer
-    for (let i = topo.length - 1; i >= 0; i--) {
-      const v = topo[i];
-      const s = succ.get(v)!;
-      if (!pred.get(v)!.length && s.length) rank.set(v, Math.max(0, Math.min(...s.map((w) => rank.get(w)!)) - 1));
-    }
-    const connected = (it: LaneItem): boolean => nbrs.get(it.id)!.length > 0;
-    let maxRank = -1;
-    for (const it of list) if (connected(it)) maxRank = Math.max(maxRank, rank.get(it.id)!);
-    let cols = maxRank + 1;
-    const laneItems: LaneItem[][] = allLaneDefs.map(() => []);
-    list.forEach((it) => laneItems[it.lane].push(it));
-    laneItems.forEach((arr) => {
-      const iso = arr.filter((it) => !connected(it)).length;
-      if (iso) cols = Math.max(cols, Math.min(LC.FIT_COLS, Math.ceil(Math.sqrt(iso * 1.6))));
-    });
-    cols = Math.max(cols, 1);
-    const lanes: LaneBaseLane[] = allLaneDefs.map((def, li) => ({ def, li, cells: new Map<number, string[]>(), rows: 0, counts: emptyCounts(), n: 0, related: 0 }));
-    const push = (L: LaneBaseLane, r: number, id: string): void => {
-      let cell = L.cells.get(r);
-      if (!cell) L.cells.set(r, (cell = []));
-      cell.push(id);
-    };
-    for (const it of list) if (connected(it)) push(lanes[it.lane], rank.get(it.id)!, it.id);
-    for (const it of list)
-      if (!connected(it)) {
-        const L = lanes[it.lane];
-        let best = 0;
-        let bestN = Infinity;
-        for (let r = 0; r < cols; r++) {
-          const n = (L.cells.get(r) || []).length;
-          if (n < bestN) (best = r), (bestN = n);
-        }
-        rank.set(it.id, best);
-        push(L, best, it.id);
-      }
-    for (const it of list)
-      if (!it.port) {
-        lanes[it.lane].counts[it.node.status]++;
-        lanes[it.lane].n++;
-      }
-    lanes.forEach((L) => (L.rows = Math.max(0, ...[...L.cells.values()].map((c) => c.length))));
-    for (const L of lanes) L.related = L.def.concept ? list.filter((it) => !it.port && it.lane !== L.def.idx && it.node.conceptsDeep.has(L.def.key)).length : 0;
-    // global slot positions -> barycentre ordering within (lane, column) + vertical offset of each cell stack
-    const laneStart: number[] = [];
-    let acc = 0;
-    lanes.forEach((L, i) => {
-      laneStart[i] = acc;
-      acc += Math.max(L.rows, 1) + 1;
-    });
-    const off = new Map<string, number>();
-    const pos = new Map<string, number>();
-    lanes.forEach((L, li) => L.cells.forEach((cell) => cell.forEach((id, i) => pos.set(id, laneStart[li] + i))));
-    const mean = (ids: string[]): number => ids.reduce((s, id) => s + pos.get(id)!, 0) / ids.length;
-    const colsIdx = [...Array(cols).keys()];
-    for (let iter = 0; iter < 8; iter++) {
-      const rs = iter % 2 ? colsIdx.slice().reverse() : colsIdx;
-      for (const r of rs)
-        lanes.forEach((L, li) => {
-          const cell = L.cells.get(r);
-          if (!cell) return;
-          if (cell.length > 1) {
-            const bc = new Map(cell.map((id) => [id, nbrs.get(id)!.length ? mean(nbrs.get(id)!) : pos.get(id)!]));
-            cell.sort((a, b) => bc.get(a)! - bc.get(b)! || pos.get(a)! - pos.get(b)!);
-          }
-          const key = li + ":" + r;
-          if (L.rows > cell.length) {
-            const all = cell.flatMap((id) => nbrs.get(id)!);
-            if (all.length) {
-              const want = Math.round(mean(all) - laneStart[li] - (cell.length - 1) / 2);
-              off.set(key, Math.max(0, Math.min(L.rows - cell.length, want)));
-            }
-          }
-          const o = off.get(key) || 0;
-          cell.forEach((id, i) => pos.set(id, laneStart[li] + o + i));
-        });
-    }
-    const row = new Map<string, number>();
-    lanes.forEach((L, li) => L.cells.forEach((cell, r) => cell.forEach((id, i) => row.set(id, (off.get(li + ":" + r) || 0) + i))));
-    const shown = lanes.filter((L) => L.def.concept || L.n > 0 || L.cells.size > 0);
-    return { items, list, edges, back, rank, row, pos, cols, lanes: shown };
-  }
   const laneBaseCache = new Map<number, LaneBase>();
   function getLaneBase(level: number): LaneBase {
     let base = laneBaseCache.get(level);
     if (!base) {
-      base = computeLaneBase(getView(level, "all"));
+      base = lanes.base(getView(level, "all"));
       laneBaseCache.set(level, base);
     }
     return base;
-  }
-  /** Geometry for a focus: the focused lane opens and gathers every box of its concept ("guests" keep a tag of their home
-   *  lane); other lanes collapse to strips of chips and pips; columns with nothing relevant fold to a narrow strip. */
-  function computeLaneGeometry(base: LaneBase, view: CachedView, focus: number | null): LaneGeometry {
-    const isRel = (st: MatchState | undefined): boolean => st === "match" || st === "context";
-    const rects = new Map<string, LayoutRect>();
-    const guests = new Map<string, number>();
-    const more = new Map<string, MoreMarker>(); // "+N" markers: id -> { ids, lane, col }
-    const alias = new Map<string, string>(); // item folded into a marker -> marker id
-    const at = (id: string): string => alias.get(id) || id;
-    if (focus !== null) {
-      const matchedEnds = new Set<string>();
-      for (const e of view.edges) if (e.matched) matchedEnds.add(e.from).add(e.to);
-      for (const it of base.list) if (it.lane !== focus && view.state.get(it.id) === "match" && (!it.port || matchedEnds.has(it.id))) guests.set(it.id, it.lane);
-    }
-    let y = LC.TOP_H;
-    const lanes: LaneBand[] = base.lanes.map((L) => {
-      const collapsed = focus !== null && L.def.idx !== focus;
-      const focused = focus !== null && L.def.idx === focus;
-      const cells = new Map<number, string[]>();
-      for (const [r, cell] of L.cells) {
-        const ids = cell.filter((id) => !guests.has(id));
-        if (ids.length) cells.set(r, ids);
-      }
-      let packed = false;
-      if (focused && guests.size) {
-        for (const id of guests.keys()) {
-          const r = base.rank.get(id)!;
-          let list = cells.get(r);
-          if (!list) cells.set(r, (list = []));
-          list.push(id);
-        }
-        for (const cell of cells.values()) cell.sort((a, b) => base.pos.get(a)! - base.pos.get(b)!);
-        packed = true;
-      }
-      const rows = packed ? Math.max(0, ...[...cells.values()].map((c) => c.length)) : L.rows;
-      const h = collapsed ? LC.STRIP_H : rows ? LC.LANE_PAD * 2 + rows * LC.BOX_H + (rows - 1) * LC.ROW_GAP : LC.EMPTY_H;
-      const g: LaneBand = { key: L.def.key, def: L.def, L, cells, rows, packed, collapsed, focused, y, h, rel: 0, ctx: 0, guests: 0 };
-      y += h;
-      return g;
-    });
-    for (const lane of guests.values()) {
-      const g = lanes.find((x) => x.def.idx === lane);
-      if (g) g.rel++;
-    }
-    const focusLane = lanes.find((g) => g.focused);
-    if (focusLane) focusLane.guests = guests.size;
-    const active: boolean[] = new Array<boolean>(base.cols).fill(focus === null);
-    if (focus !== null)
-      for (const g of lanes) for (const [r, cell] of g.cells) if (g.focused || cell.some((id) => isRel(view.state.get(id)))) active[r] = true;
-    const colX: number[] = [];
-    let cx = LC.PAD_X;
-    for (let r = 0; r < base.cols; r++) {
-      colX[r] = cx;
-      cx += active[r] ? COL_PITCH : LC.NARROW;
-    }
-    const width = Math.max(cx - (active[base.cols - 1] ? LC.COL_GAP : 0) + LC.PAD_R, 480);
-
-    for (const g of lanes) {
-      for (const [r, cell] of g.cells) {
-        const x0 = colX[r];
-        if (!g.collapsed) {
-          cell.forEach((id, i) => {
-            const it = base.items.get(id)!;
-            const top = g.y + LC.LANE_PAD + (g.packed ? i : base.row.get(id)!) * ROW_PITCH;
-            const h = it.port ? LC.PORT_H : LC.BOX_H;
-            rects.set(id, { x: x0, y: top + (LC.BOX_H - h) / 2, w: LC.BOX_W, h, mode: it.port ? "port" : "box", col: r, guest: guests.has(id) });
-          });
-          continue;
-        }
-        const ids = cell.slice().sort((a, b) => base.row.get(a)! - base.row.get(b)!);
-        const ent = ids.map((id) => {
-          const rel = isRel(view.state.get(id));
-          if (rel && !base.items.get(id)!.port) g.ctx++;
-          return { id, chip: rel && active[r], w: rel && active[r] ? chipW(base.items.get(id)!.node) : LC.PIP };
-        });
-        const maxW = active[r] ? LC.BOX_W + LC.COL_GAP - 24 : LC.NARROW - 14;
-        const gap0 = LC.STRIP_GAP;
-        const total = (gap: number): number => ent.reduce((s, e) => s + e.w, 0) + gap * (ent.length - 1);
-        for (let i = ent.length - 1; i >= 0 && total(gap0) > maxW; i--)
-          if (ent[i].chip) {
-            ent[i].chip = false;
-            ent[i].w = LC.PIP;
-          }
-        if (ent.some((e) => e.chip)) {
-          let gap = gap0;
-          if (total(gap) > maxW && ent.length > 1) gap = Math.max(1, gap - (total(gap) - maxW) / (ent.length - 1));
-          let x = x0;
-          for (const e of ent) {
-            const h = e.chip ? LC.CHIP_H : LC.PIP;
-            rects.set(e.id, { x, y: g.y + (LC.STRIP_H - h) / 2, w: e.w, h, mode: e.chip ? "chip" : "pip", col: r });
-            x += e.w + gap;
-          }
-        } else {
-          // pips only: up to two rows at full pitch, never squeezed onto each other
-          const n = ent.length;
-          const pitch = LC.PIP + gap0;
-          const per0 = Math.max(1, Math.floor((maxW + gap0) / pitch));
-          if (n <= per0 * 2) {
-            const rowsN = Math.min(2, Math.ceil(n / per0));
-            const per = Math.ceil(n / rowsN);
-            const yTop = g.y + (LC.STRIP_H - (rowsN * LC.PIP + (rowsN - 1) * 4)) / 2;
-            ent.forEach((e, i) => rects.set(e.id, { x: x0 + (i % per) * pitch, y: yTop + Math.floor(i / per) * (LC.PIP + 4), w: LC.PIP, h: LC.PIP, mode: "pip", col: r }));
-          } else {
-            // A run too dense for two rows: the first pips stay (boxes the focus touches first), the rest fold into one "+N"
-            // marker that edges attach to; clicking it opens the lane.
-            const mw = Math.min(maxW, Math.ceil(measure(`+${n}`, F.more) + 14));
-            const cap1 = Math.max(0, Math.floor((maxW - mw) / pitch));
-            const keepN = Math.min(n - 1, per0 + cap1);
-            const order = ent.map((e, i) => ({ e, i, rel: isRel(view.state.get(e.id)) ? 0 : 1 })).sort((p, q) => p.rel - q.rel || p.i - q.i);
-            const keep = new Set(order.slice(0, keepN).map((o) => o.e.id));
-            const shown = ent.filter((e) => keep.has(e.id));
-            const hidden = ent.filter((e) => !keep.has(e.id)).map((e) => e.id);
-            const yTop = g.y + (LC.STRIP_H - (LC.PIP + 4 + LC.MORE_H)) / 2;
-            const y1 = yTop + LC.PIP + 4;
-            shown.forEach((e, i) => {
-              const row = i < per0 ? 0 : 1;
-              const col = row ? i - per0 : i;
-              rects.set(e.id, { x: x0 + col * pitch, y: row ? y1 + (LC.MORE_H - LC.PIP) / 2 : yTop, w: LC.PIP, h: LC.PIP, mode: "pip", col: r });
-            });
-            const moreId = `${MORE_PREFIX}${r}:${g.key}`;
-            const inRow1 = Math.max(0, shown.length - per0);
-            rects.set(moreId, { x: x0 + inRow1 * pitch, y: y1, w: mw, h: LC.MORE_H, mode: "more", col: r });
-            more.set(moreId, { id: moreId, ids: hidden, lane: g.def, col: r });
-            for (const id of hidden) alias.set(id, moreId);
-          }
-        }
-      }
-    }
-
-    const edges: LaneEdge[] = [];
-    const edgeById = new Map<string, LaneEdge>();
-    for (const e of view.edges) {
-      const a = base.items.get(e.from);
-      const b = base.items.get(e.to);
-      if (!a || !b) continue;
-      let vis = true;
-      let muted = false;
-      if (focus !== null) {
-        vis = a.lane === focus || b.lane === focus || guests.has(a.id) || guests.has(b.id) || e.matched;
-        muted = !e.matched;
-      }
-      const g: LaneEdge = { e, a, b, vis, muted, fa: 0.5, fb: 0.5, route: null };
-      edges.push(g);
-      edgeById.set(e.id, g);
-    }
-
-    // obstacles per column (boxes, ports, chips) for routing
-    const byCol = new Map<number, LayoutRect[]>();
-    for (const r of rects.values()) {
-      if (r.mode === "pip" || r.col === undefined) continue;
-      let arr = byCol.get(r.col);
-      if (!arr) byCol.set(r.col, (arr = []));
-      arr.push(r);
-    }
-    const hits = (p: Point, r: Rect, pad: number): boolean => p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad;
-
-    // distribute edge ends along box sides, ordered by the other end's height
-    interface SideSlot {
-      g: LaneEdge;
-      end: "fa" | "fb";
-      oy: number;
-    }
-    const sides = new Map<string, SideSlot[]>();
-    const pushSide = (k: string, v: SideSlot): void => {
-      const list = sides.get(k);
-      if (list) list.push(v);
-      else sides.set(k, [v]);
-    };
-    for (const g of edges) {
-      if (!g.vis) continue;
-      const ra = rects.get(at(g.a.id));
-      const rb = rects.get(at(g.b.id));
-      if (!ra || !rb || ra === rb) continue;
-      const [sa, sb] = rb.x >= ra.x + ra.w + 6 ? ["R", "L"] : rb.x + rb.w + 6 <= ra.x ? ["L", "R"] : ["R", "R"];
-      pushSide(at(g.a.id) + "\u0000" + sa, { g, end: "fa", oy: rb.y + rb.h / 2 });
-      pushSide(at(g.b.id) + "\u0000" + sb, { g, end: "fb", oy: ra.y + ra.h / 2 });
-    }
-    for (const [key, arr] of sides) {
-      const r = rects.get(key.split("\u0000")[0]);
-      if (!r || (r.mode !== "box" && r.mode !== "port")) continue;
-      arr.sort((p, q) => p.oy - q.oy);
-      const n = arr.length;
-      const span = Math.min(0.66, 0.15 * (n - 1));
-      arr.forEach((x, i) => (x.g[x.end] = n === 1 ? 0.5 : 0.5 - span / 2 + (span * i) / (n - 1)));
-    }
-
-    // horizontal channels that never cross a box: lane borders and row gaps of open lanes
-    const bands: ChannelBand[] = [];
-    lanes.forEach((g) => {
-      bands.push({ lane: g.key, type: "border", i: 0, y: g.y, half: g.collapsed ? 8 : 14 });
-      if (!g.collapsed) for (let i = 1; i < g.rows; i++) bands.push({ lane: g.key, type: "gap", i, y: g.y + LC.LANE_PAD + i * ROW_PITCH - LC.ROW_GAP / 2, half: 3.5 });
-    });
-    if (lanes.length) {
-      const last = lanes[lanes.length - 1];
-      bands.push({ lane: last.key, type: "bottom", i: 0, y: last.y + last.h, half: 10 });
-    }
-    const bandUse = new Map<string, LaneEdge[]>();
-    for (const g of edges) {
-      if (!g.vis) continue;
-      const ra = rects.get(at(g.a.id));
-      const rb = rects.get(at(g.b.id));
-      if (!ra || !rb || ra === rb || ra.col === undefined || rb.col === undefined) continue;
-      if (!(rb.x >= ra.x + ra.w + 6) || rb.col - ra.col < 2) continue;
-      const p = laneGeo(g, ra, rb, null);
-      let blocked = false;
-      for (let s = 1; s < 24 && !blocked; s++) {
-        const q = bezAt(p, s / 24);
-        for (let c = ra.col + 1; c < rb.col && !blocked; c++) for (const r of byCol.get(c) || []) if (hits(q, r, 3)) blocked = true;
-      }
-      if (!blocked) continue;
-      const y1 = ra.y + ra.h * g.fa;
-      const y2 = rb.y + rb.h * g.fb;
-      let best: ChannelBand | null = null;
-      let bestCost = Infinity;
-      for (const b of bands) {
-        const cost = Math.abs(b.y - y1) + Math.abs(b.y - y2) + 0.15 * Math.abs(b.y - y2);
-        if (cost < bestCost) (best = b), (bestCost = cost);
-      }
-      if (!best) continue;
-      g.route = { band: best, off: 0, y1 };
-      const k = best.lane + best.type + best.i;
-      let arr = bandUse.get(k);
-      if (!arr) bandUse.set(k, (arr = []));
-      arr.push(g);
-    }
-    for (const arr of bandUse.values()) {
-      arr.sort((p, q) => p.route!.y1 - q.route!.y1);
-      const half = arr[0].route!.band.half;
-      const step = arr.length > 1 ? Math.min(3.5, (2 * half) / (arr.length - 1)) : 0;
-      arr.forEach((g, i) => (g.route!.off = (i - (arr.length - 1) / 2) * step));
-    }
-    return { lanes, rects, edges, edgeById, width, height: y + LC.BOTTOM, colX, active, more, alias, at };
   }
   function computeLanesLayout(level: number, concept: string): LanesLayout {
     const t0 = performance.now();
     const view = getView(level, concept);
     const base = getLaneBase(level);
-    const focus = concept === "all" ? null : laneIdxOf.has(concept) ? laneIdxOf.get(concept)! : null;
-    const lg = computeLaneGeometry(base, view, focus);
+    const lg = lanes.geometry(base, view, lanes.focusOf(concept));
     const dims = new Map<string, CardDims>();
     for (const [id, r] of lg.rects) {
       if (r.mode === "more") {
@@ -1111,7 +502,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       }
       const it = base.items.get(id)!;
       const variant: CardDims["variant"] = r.mode === "box" ? "lane" : (r.mode ?? "lane");
-      const home = r.guest ? allLaneDefs[it.lane] : null;
+      const home = r.guest ? lanes.defs[it.lane] : null;
       dims.set(id, { variant, w: r.w, h: r.h, big: false, home, inside: it.inside || 0, sig: `${variant}|${Math.round(r.w)}|${Math.round(r.h)}|${home ? home.key : ""}` });
     }
     const lay = finishLayout<LanesLayout>({
@@ -1130,202 +521,17 @@ const MODE_BY_KEY: Record<string, Mode> = {
       bounds: { x: 0, y: 0, w: lg.width, h: lg.height },
     });
     lay.lanes = lg.lanes;
-    lay.geo = lanesEdgeGeometry(lay, (id) => lg.rects.get(id), null);
-    lay.liveGeo = (rectOf) => lanesEdgeGeometry(lay, rectOf, liveBandY);
+    lay.geo = lanesEdgeGeometry(lg, (id) => lg.rects.get(id), null);
+    lay.liveGeo = (rectOf) => lanesEdgeGeometry(lg, rectOf, liveBandY);
     lay.ms = performance.now() - t0;
     return lay;
-  }
-  function lanesEdgeGeometry(
-    lay: LanesLayout,
-    rectOf: (id: string) => Rect | null | undefined,
-    bandFn: ((b: ChannelBand) => number) | null,
-  ): Map<string, EdgeGeo> {
-    const geo = new Map<string, EdgeGeo>();
-    const at = lay.lg.at;
-    for (const g of lay.lg.edges) {
-      // An end folded into a "+N" marker attaches to the marker; an edge between two boxes of one marker is not drawn.
-      const ia = at(g.a.id);
-      const ib = at(g.b.id);
-      if (ia === ib && isMore(ia)) continue;
-      const ra = rectOf(ia);
-      const rb = rectOf(ib);
-      if (ra && rb) geo.set(g.e.id, laneGeo(g, ra, rb, bandFn));
-    }
-    return geo;
-  }
-  /** Lanes' edge shapes (horizontal S-curves, channel routes along lane borders, loops back) with the shared arrowheads. */
-  function laneGeo(g: LaneEdge, ra: Rect, rb: Rect, bandFn: ((b: ChannelBand) => number) | null): EdgeGeo {
-    const alen = g.e.remote ? 12.5 : 10;
-    const y1 = ra.y + ra.h * g.fa;
-    const y2 = rb.y + rb.h * g.fb;
-    const fwd = rb.x >= ra.x + ra.w + 6;
-    if (g.route && fwd) {
-      const cy = (bandFn ? bandFn(g.route.band) : g.route.band.y) + g.route.off;
-      const x1 = ra.x + ra.w;
-      const x2 = rb.x;
-      const g1 = Math.min(LC.COL_GAP * 0.78, (x2 - x1) / 3);
-      const xa = x1 + g1;
-      const xb = x2 - g1;
-      const k = g1 * 0.62;
-      const xe = x2 - alen;
-      return {
-        segs: [
-          { p0: pt(x1, y1), c1: pt(x1 + k, y1), c2: pt(xa - k, cy), p3: pt(xa, cy) },
-          lineSeg(pt(xa, cy), pt(xb, cy)),
-          { p0: pt(xb, cy), c1: pt(Math.min(xb + k, xe), cy), c2: pt(Math.min(x2 - k, xe), y2), p3: pt(xe, y2) },
-        ],
-        tip: pt(x2, y2),
-        dir: pt(1, 0),
-        alen,
-      };
-    }
-    if (fwd) {
-      const x1 = ra.x + ra.w;
-      const x2 = rb.x;
-      const d = Math.max(26, (x2 - x1) * 0.5);
-      return { segs: [{ p0: pt(x1, y1), c1: pt(x1 + d, y1), c2: pt(x2 - d, y2), p3: pt(x2 - alen, y2) }], tip: pt(x2, y2), dir: pt(1, 0), alen };
-    }
-    if (rb.x + rb.w + 6 <= ra.x) {
-      const x1 = ra.x;
-      const x2 = rb.x + rb.w;
-      const d = Math.max(26, (x1 - x2) * 0.5);
-      return { segs: [{ p0: pt(x1, y1), c1: pt(x1 - d, y1), c2: pt(x2 + d, y2), p3: pt(x2 + alen, y2) }], tip: pt(x2, y2), dir: pt(-1, 0), alen };
-    }
-    const x1 = ra.x + ra.w;
-    const x2 = rb.x + rb.w;
-    const c = Math.max(x1, x2) + 30 + Math.min(70, Math.abs(y2 - y1) * 0.12);
-    return { segs: [{ p0: pt(x1, y1), c1: pt(c, y1), c2: pt(c, y2), p3: pt(x2 + alen, y2) }], tip: pt(x2, y2), dir: pt(-1, 0), alen };
   }
   /** A channel's y while lanes are animating (lane bands are scene items with a live rect). */
   function liveBandY(b: ChannelBand): number {
     const band = scene.lanes.get(b.lane);
-    const l = band && band._s;
-    if (!l) return b.y;
-    if (b.type === "border") return l.y;
-    if (b.type === "bottom") return l.y + l.h;
-    return Math.min(l.y + l.h, l.y + LC.LANE_PAD + b.i * ROW_PITCH - LC.ROW_GAP / 2);
+    return bandY(b, (band && band._s) || null);
   }
 
-  // ---------- edge geometry shared by every layout: cubic segments + an arrowhead (tip, direction, length) ----------
-  type BoxSide = "l" | "r" | "t" | "b";
-  const NORM: Record<BoxSide, Point> = { l: { x: -1, y: 0 }, r: { x: 1, y: 0 }, t: { x: 0, y: -1 }, b: { x: 0, y: 1 } };
-  /** Curves between boxes (Map's connections ELK could not route): side ports spread along each box side, one cubic
-   *  curve per edge. */
-  function curveEdgeGeometry(edges: AggregatedEdge[], rectOf: (id: string) => Rect | undefined): Map<string, EdgeGeo> {
-    interface CurveWork {
-      e: AggregatedEdge;
-      sa: BoxSide;
-      sb: BoxSide;
-      p0: Point | null;
-      p3: Point | null;
-      segs?: CubicSeg[];
-      tip?: Point;
-      dir?: Point;
-      alen?: number;
-    }
-    interface CurveEnd {
-      g: CurveWork;
-      end: 0 | 1;
-      ox: number;
-      oy: number;
-    }
-    const work = new Map<string, CurveWork>();
-    const ends = new Map<string, Partial<Record<BoxSide, CurveEnd[]>>>();
-    const addEnd = (id: string, side: BoxSide, item: CurveEnd): void => {
-      let m = ends.get(id);
-      if (!m) ends.set(id, (m = {}));
-      (m[side] || (m[side] = [])).push(item);
-    };
-    for (const e of edges) {
-      const A = rectOf(e.from);
-      const B = rectOf(e.to);
-      if (!A || !B) continue;
-      const acx = A.x + A.w / 2, acy = A.y + A.h / 2, bcx = B.x + B.w / 2, bcy = B.y + B.h / 2;
-      const gx = bcx >= acx ? B.x - (A.x + A.w) : A.x - (B.x + B.w);
-      const gy = bcy >= acy ? B.y - (A.y + A.h) : A.y - (B.y + B.h);
-      let sa: BoxSide, sb: BoxSide;
-      if (gx >= gy) {
-        sa = bcx >= acx ? "r" : "l";
-        sb = sa === "r" ? "l" : "r";
-      } else {
-        sa = bcy >= acy ? "b" : "t";
-        sb = sa === "b" ? "t" : "b";
-      }
-      const g: CurveWork = { e, sa, sb, p0: null, p3: null };
-      work.set(e.id, g);
-      addEnd(e.from, sa, { g, end: 0, ox: bcx, oy: bcy });
-      addEnd(e.to, sb, { g, end: 1, ox: acx, oy: acy });
-    }
-    for (const [id, sides] of ends) {
-      const R = rectOf(id)!;
-      for (const side of Object.keys(sides) as BoxSide[]) {
-        const list = sides[side]!;
-        const horiz = side === "t" || side === "b";
-        list.sort((u, w) => (horiz ? u.ox - w.ox : u.oy - w.oy));
-        const len = horiz ? R.w : R.h;
-        const inset = Math.min(len * 0.22, 26);
-        list.forEach((it, i) => {
-          const along = inset + ((len - 2 * inset) * (i + 1)) / (list.length + 1);
-          const p =
-            side === "l" ? { x: R.x, y: R.y + along } : side === "r" ? { x: R.x + R.w, y: R.y + along } : side === "t" ? { x: R.x + along, y: R.y } : { x: R.x + along, y: R.y + R.h };
-          if (it.end === 0) it.g.p0 = p;
-          else it.g.p3 = p;
-        });
-      }
-    }
-    const geo = new Map<string, EdgeGeo>();
-    for (const [id, g] of work) {
-      const p0 = g.p0!;
-      const p3 = g.p3!;
-      const alen = g.e.remote ? 12.5 : 10;
-      const n0 = NORM[g.sa];
-      const n3 = NORM[g.sb];
-      const q3 = { x: p3.x + n3.x * alen, y: p3.y + n3.y * alen };
-      const dist = Math.hypot(q3.x - p0.x, q3.y - p0.y);
-      const m = clamp(dist * 0.42, 22, 260);
-      geo.set(id, {
-        segs: [{ p0, c1: { x: p0.x + n0.x * m, y: p0.y + n0.y * m }, c2: { x: q3.x + n3.x * m, y: q3.y + n3.y * m }, p3: q3 }],
-        tip: p3,
-        dir: { x: -n3.x, y: -n3.y },
-        alen,
-      });
-    }
-    return geo;
-  }
-  function segLen(s: CubicSeg): number {
-    const ch = Math.hypot(s.p3.x - s.p0.x, s.p3.y - s.p0.y);
-    const po = Math.hypot(s.c1.x - s.p0.x, s.c1.y - s.p0.y) + Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y) + Math.hypot(s.p3.x - s.c2.x, s.p3.y - s.c2.y);
-    return (ch + po) / 2;
-  }
-  /** Segment and local parameter at fraction t of the (approximate) length. */
-  function locate(g: EdgeGeo, t: number): [CubicSeg, number] {
-    if (g.segs.length === 1) return [g.segs[0], t];
-    if (!g.lens) {
-      g.lens = g.segs.map(segLen);
-      g.total = g.lens.reduce((a, b) => a + b, 0) || 1;
-    }
-    let d = clamp(t, 0, 1) * (g.total ?? 1);
-    for (let i = 0; i < g.segs.length; i++) {
-      const L = g.lens[i];
-      if (d <= L || i === g.segs.length - 1) return [g.segs[i], L > 0 ? clamp(d / L, 0, 1) : 0];
-      d -= L;
-    }
-    return [g.segs[g.segs.length - 1], 1];
-  }
-  function bezAt(g: EdgeGeo, t: number): Point {
-    const [s, u] = locate(g, t);
-    const v = 1 - u;
-    const a = v * v * v, b = 3 * v * v * u, c = 3 * v * u * u, d = u * u * u;
-    return { x: a * s.p0.x + b * s.c1.x + c * s.c2.x + d * s.p3.x, y: a * s.p0.y + b * s.c1.y + c * s.c2.y + d * s.p3.y };
-  }
-  function bezTangent(g: EdgeGeo, t: number): Point {
-    const [s, u] = locate(g, t);
-    const v = 1 - u;
-    const x = 3 * v * v * (s.c1.x - s.p0.x) + 6 * v * u * (s.c2.x - s.c1.x) + 3 * u * u * (s.p3.x - s.c2.x);
-    const y = 3 * v * v * (s.c1.y - s.p0.y) + 6 * v * u * (s.c2.y - s.c1.y) + 3 * u * u * (s.p3.y - s.c2.y);
-    const d = Math.hypot(x, y) || 1;
-    return { x: x / d, y: y / d };
-  }
   function geoPath(g: EdgeGeo): string {
     const s0 = g.segs[0];
     let d = `M${r1(s0.p0.x)},${r1(s0.p0.y)}`;
@@ -1363,11 +569,6 @@ const MODE_BY_KEY: Record<string, Mode> = {
     const inf = e.inferredCount > 0;
     const infW = inf ? measure("?", F.elq) + 5 : 0;
     return { gl, tag, t, ct, glW, tagW, tW, ctW, inf, infW, w: Math.ceil(10 + glW + tagW + tW + ctW + infW + 10), h: 22, mt, mtW, mw: Math.ceil(9 + glW + mtW + ctW + infW + 9) };
-  }
-  function overlapArea(a: Rect, b: Rect): number {
-    const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-    const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-    return w > 0 && h > 0 ? w * h : 0;
   }
 
   // ---------- edge labels: placed against what is visible now, at their on-screen size ----------
@@ -1924,8 +1125,8 @@ const MODE_BY_KEY: Record<string, Mode> = {
     const c = S.concept !== "all" ? model.conceptById.get(S.concept) : null;
     const lens = c ? `<b>${esc(c.label)}</b>` : "";
     if (lay.mode === "map") {
-      const proj = lay.proj;
-      if (proj.visible.size && (!c || hasLensMatch(proj.v, proj.visible))) return null;
+      // The lens's own view says which drawn boxes belong to it (the layout's view is the lens's only under Hide others).
+      if (lay.view.visible.size && (!c || hasLensMatch(getView(lay.level, S.concept, !S.changedOnly, !!lay.stacked), lay.view.visible))) return null;
       if (!c)
         return { title: "Nothing changed here", body: `Every box at ${esc(lvl)} detail is unchanged context, which <b>Changed only</b> hides.`, clear: "changed", button: "Turn off Changed only" };
       if (S.changedOnly && hasLensMatch(getView(lay.level, S.concept, true, !!lay.stacked)))
@@ -2181,42 +1382,14 @@ const MODE_BY_KEY: Record<string, Mode> = {
     L.classList.toggle("amb", state === "amb");
     if (!state) L.classList.remove("nofit");
   }
-  /** The box among `has` that stands for a node: itself, else (with repeats stacked) its stack, else its nearest
-   *  ancestor in `has`. A stacked file's stack is not among its ancestors, so it is tried first. */
-  function repIn(has: (id: string) => boolean, id: string | null | undefined, stacked: boolean): string | null {
-    if (!id || !model.nodes.has(id)) return null;
-    const climb = (x: string): string | null => {
-      if (has(x)) return x;
-      const anc = model.node(x)!.ancestors;
-      for (let i = anc.length - 1; i >= 0; i--) if (has(anc[i])) return anc[i];
-      return null;
-    };
-    const s = stacked ? model.stackOf(id) : null;
-    return (s && climb(s)) || climb(id);
-  }
-  /** The drawn box (card or frame) that stands for a node: itself, its stack or its nearest drawn ancestor. */
+  /** The drawn Map box (card or frame) that stands for a node: itself, its stack or its nearest drawn ancestor. */
   function drawnRep(id: string | null | undefined): string | null {
     const lay = scene.layout;
-    return repIn((x) => scene.cards.has(x) || scene.frames.has(x), id, !!(lay && lay.stacked));
+    return id && lay && lay.mode === "map" ? lay.view.rep(id) : null;
   }
   /** Lanes: the boxes that stand for a node (itself, its representative, or the visible parts of a container). */
   function itemsForNode(id: string | null | undefined, lay: AnyLayout | null = scene.layout): string[] {
-    if (!id || !lay || lay.mode !== "lanes") return [];
-    if (lay.lg.more.has(id)) return [id];
-    const items = lay.base.items;
-    let out: string[];
-    const inside = (c: string): string[] => [...items.keys()].filter((k) => model.isDescendantOrSelf(k, c));
-    if (items.has(id)) {
-      // A container drawn as a group box (an edge ends on it) also stands for its own boxes, which stay lit with it.
-      out = items.get(id)!.port ? inside(id) : [id];
-    } else {
-      const rep = lay.view.rep(id);
-      if (rep && items.has(rep)) out = [rep];
-      else if (rep && lay.view.isContainer.has(rep)) out = inside(rep);
-      else out = [];
-    }
-    // Boxes folded into a "+N" marker are represented by the marker.
-    return [...new Set(out.map(lay.lg.at))];
+    return id && lay && lay.mode === "lanes" ? lanes.itemsFor(lay, id) : [];
   }
   function syncMapLabelOpacity(): void {
     for (const it of mapItems) {
@@ -2255,7 +1428,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       if (!lay.stepSets) lay.stepSets = new Map();
       let set = lay.stepSets.get(st.n);
       if (!set) {
-        set = mapStepSets(lay, st);
+        set = mapStepSets(model, lay, st.nodeIds);
         lay.stepSets.set(st.n, set);
       }
       return set;
@@ -2263,53 +1436,11 @@ const MODE_BY_KEY: Record<string, Mode> = {
     if (!lay.stepSets) lay.stepSets = new Map();
     let set = lay.stepSets.get(st.n);
     if (!set) {
-      set = lanesStepSets(lay, st);
+      set = lanesStepSets((id) => lanes.itemsFor(lay, id), st.nodeIds);
       lay.stepSets.set(st.n, set);
     }
     return set;
   }
-  /** Map: `top` is the drawn box of each of the step's nodes (what the camera frames and the name tags name): the node's
-   *  own box, its stack, or the box it is folded into. `focus` adds what a frame among them holds when the step names
-   *  that frame's node; a frame drawn only because a filter removed the node inside it lights alone. `near` is one
-   *  connection away (with what a near frame holds). Also the connections among the focus and to its neighbours, and
-   *  the frames around each set. Empty when the Map's filters removed every box of the step. */
-  function mapStepSets(lay: MapLayout, st: HighlightStep): MapStepSets {
-    const drawn = [...lay.rects.keys()];
-    const add = (set: Set<string>, id: string): void => {
-      set.add(id);
-      if (lay.frameSet.has(id)) for (const k of drawn) if (model.isDescendantOrSelf(k, id)) set.add(k);
-    };
-    const focus = new Set<string>();
-    const top: string[] = [];
-    for (const id of st.nodeIds) {
-      const rep = repIn((x) => lay.rects.has(x), id, !!lay.stacked);
-      if (!rep) continue;
-      if (!top.includes(rep)) top.push(rep);
-      // The frame of an ancestor stands in for a node the filters removed: its other boxes are not the step's.
-      if (rep === id || !lay.frameSet.has(rep)) add(focus, rep);
-      else focus.add(rep);
-    }
-    const near = new Set<string>();
-    const focusEdges = new Set<string>();
-    const nearEdges = new Set<string>();
-    for (const e of lay.edges) {
-      const a = focus.has(e.from);
-      const b = focus.has(e.to);
-      if (a && b) focusEdges.add(e.id);
-      else if (a || b) {
-        nearEdges.add(e.id);
-        add(near, a ? e.to : e.from);
-      }
-    }
-    const around = (ids: Set<string>): Set<string> => new Set([...ids].flatMap((id) => model.node(id)!.ancestors));
-    return { top, focus, near, focusEdges, nearEdges, frameFocus: around(focus), frameNear: around(near) };
-  }
-  /** Lanes: the boxes standing for the step's nodes (see itemsForNode). */
-  function lanesStepSets(lay: LanesLayout, st: HighlightStep): LanesStepSets {
-    const focus = new Set(st.nodeIds.flatMap((id) => itemsForNode(id, lay)));
-    return { top: [...focus], focus };
-  }
-
   // Map (Blueprint): the concept lens fades boxes while the layout stays put; hovering a box or connection isolates it and
   // its neighbours (ancestors half-lit); a selection keeps them lit and dims the rest more gently. At a story step its
   // boxes keep full strength and a focus ring, their neighbours stay readable and the rest fades (frames less, so the
@@ -2514,14 +1645,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
     patterns: MAP_INSET,
     migration: MAP_INSET,
   };
-  const K_RANGE: Record<Mode, [number, number]> = {
-    map: [0.06, 3],
-    lanes: [0.45, 1.4],
-    pseudo: [0.06, 3],
-    patterns: [0.06, 3],
-    migration: [0.06, 3],
-  };
-  const kClamp = (k: number, mode: Mode = S.mode): number => clamp(k, K_RANGE[mode][0], K_RANGE[mode][1]);
+  const kClamp = (k: number, mode: Mode = S.mode): number => clampZoom(k, mode);
   /** The story rail's width now (0 while it is hidden). */
   const railW = (): number => (tourShown() ? $("#rail").getBoundingClientRect().width : 0);
   /** Stage geometry for a mode. `bare`: as if the story rail were closed (the Map is laid out for that stage). */
@@ -2614,7 +1738,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
     const placed: Rect[] = [];
     // The step's tags stay on the stage (clear of the rail beside it) and off the Overview minimap.
     const lay = scene.layout;
-    const kr = opTag > 0 && focusTags.length && lay && lay.mode === "map" && !camShowsAll(cam, lay, vp) ? cachedMinimapRect(lay, vp) : null;
+    const kr = opTag > 0 && focusTags.length && lay && lay.mode === "map" && !camShowsAll(vp, cam, lay.bounds) ? cachedMinimapRect(lay, vp) : null;
     for (const it of focusTags) {
       const r = it.rect;
       const sx = vp.ox + (r.x - cam.cx) * k;
@@ -2716,52 +1840,17 @@ const MODE_BY_KEY: Record<string, Mode> = {
       it.el.style.transform = `translate(${Math.round(pick.x)}px,${Math.round(pick.y)}px)${pick.scale < 0.999 ? ` scale(${pick.scale.toFixed(3)})` : ""}`;
     }
   }
-  function fitTarget(box: Rect, maxK: number, pad: number): Camera {
-    const vp = viewport();
-    const k = clamp(Math.min((vp.uw - pad * 2) / Math.max(box.w, 1), (vp.uh - pad * 2) / Math.max(box.h, 1)), 0.06, maxK);
-    return { cx: box.x + box.w / 2, cy: box.y + box.h / 2, k };
-  }
-  /** Slide the camera toward the diagram so it shows less empty canvas, while keeping `focus` in view. */
-  function keepInBounds(t: Camera, focus: Rect, B: Rect): Camera {
-    const vp = viewport();
-    const hw = vp.uw / 2 / t.k;
-    const hh = vp.uh / 2 / t.k;
-    const axis = (c: number, half: number, b0: number, bl: number, f0: number, fl: number): number => {
-      let x = c;
-      if (half * 2 < bl) x = clamp(x, b0 + half - 20, b0 + bl - half + 20);
-      else x = b0 + bl / 2;
-      return clamp(x, f0 + fl - half + 16, f0 + half - 16);
-    };
-    const cx = axis(t.cx, hw, B.x, B.w, focus.x, focus.w);
-    const cy = axis(t.cy, hh, B.y, B.h, focus.y, focus.h);
-    return { cx: Number.isFinite(cx) ? cx : t.cx, cy: Number.isFinite(cy) ? cy : t.cy, k: t.k };
-  }
-  function boxOf(ids: string[], lay: AnyLayout): Rect | null {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const id of ids) {
-      const r = lay.rects.get(id);
-      if (!r) continue;
-      x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h);
-    }
-    return x0 === Infinity ? null : { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-  }
   /** The camera for a highlight step in the drawn view, or null when none of its boxes is drawn. Map frames the step's
    *  boxes, with their neighbours when that keeps a readable zoom, clear of the filter bar and of the Overview minimap;
    *  Lanes scrolls to them (see lanesShowMost). */
   function stepTarget(lay: AnyLayout, st: HighlightStep): Camera | null {
+    const vp = viewport(lay.mode);
     if (lay.mode === "lanes") {
       const E = stepSetsFor(lay, st);
       if (!E.top.length) return null;
-      return lanesShowMost(E.top.map((id) => lay.rects.get(id)).filter((r): r is LayoutRect => Boolean(r)));
+      return lanesShowMost(vp, E.top.map((id) => lay.rects.get(id)).filter((r): r is LayoutRect => Boolean(r)), cam.k, lay.bounds);
     }
-    const E = stepSetsFor(lay, st);
-    const fb = boxOf(E.top, lay);
-    if (!fb) return null;
-    const t1 = fitTarget(fb, 1.05, 30);
-    const big = (id: string): boolean => lay.frameSet.has(id) && lay.rects.get(id)!.w * lay.rects.get(id)!.h >= fb.w * fb.h * 2;
-    const ub = boxOf([...E.top, ...[...E.near].filter((id) => !big(id))], lay);
-    const t2 = ub ? fitTarget(ub, 1.05, 24) : t1;
-    return clearOfMinimap(keepInBounds(t2.k >= Math.min(t1.k, 0.95) * 0.9 ? t2 : t1, fb, lay.bounds), E.top, fb, lay);
+    return mapStepTarget(vp, lay, stepSetsFor(lay, st), () => cachedMinimapRect(lay, vp));
   }
   /** Map: where the Overview minimap sits on the stage (stage pixels) for this layout, or null while it cannot show (a
    *  stage too narrow for it). Its canvas is sized as drawKeyPlan sizes it; the rest is measured from its stylesheet. */
@@ -2785,50 +1874,6 @@ const MODE_BY_KEY: Record<string, Mode> = {
     const key = `${lay.key}|${Math.round(vp.w)}|${Math.round(vp.h)}`;
     if (kpRectMemo.key !== key) kpRectMemo = { key, r: minimapRect(lay, vp) };
     return kpRectMemo.r;
-  }
-  /** Does a Map camera take in the whole map (so the minimap stays hidden)? As drawKeyPlan decides it. */
-  function camShowsAll(c: Camera, lay: MapLayout, vp: Viewport): boolean {
-    const hw = vp.uw / 2 / c.k;
-    const hh = vp.uh / 2 / c.k;
-    const B = lay.bounds;
-    const tol = 24;
-    return c.cx - hw <= tol && c.cy - hh <= tol && c.cx + hw >= B.w - tol && c.cy + hh >= B.h - tol;
-  }
-  /** Map: keep a step's boxes (`ids`, within `fb`) clear of the Overview minimap in the stage's bottom-left corner, which
-   *  shows whenever the camera leaves part of the map out. Slide the view the least that clears them while every box
-   *  stays in the framing area; failing that, frame them again in the room above or right of the minimap. */
-  function clearOfMinimap(t: Camera, ids: string[], fb: Rect, lay: MapLayout): Camera {
-    const vp = viewport("map");
-    if (camShowsAll(t, lay, vp)) return t;
-    const kr = cachedMinimapRect(lay, vp);
-    if (!kr) return t;
-    const m = 12;
-    const ob = { x: kr.x - m, y: kr.y - m, w: kr.w + 2 * m, h: kr.h + 2 * m };
-    const rects = ids.map((id) => lay.rects.get(id)).filter((r): r is LayoutRect => Boolean(r));
-    const scr = (r: Rect, c: Camera): Rect => ({ x: vp.ox + (r.x - c.cx) * c.k, y: vp.oy + (r.y - c.cy) * c.k, w: r.w * c.k, h: r.h * c.k });
-    const hit = rects.map((r) => scr(r, t)).filter((b) => overlapArea(b, ob) > 0);
-    if (!hit.length) return t;
-    const L = vp.ins.l, T = vp.ins.t, R = vp.ins.l + vp.uw, Bm = vp.ins.t + vp.uh;
-    const f = scr(fb, t);
-    const moves: { d: number; c: Camera }[] = [];
-    const dx = Math.max(...hit.map((b) => ob.x + ob.w - b.x)); // the boxes move right, past the minimap
-    if (f.x + f.w + dx <= R) moves.push({ d: dx, c: { cx: t.cx - dx / t.k, cy: t.cy, k: t.k } });
-    const dy = Math.max(...hit.map((b) => b.y + b.h - ob.y)); // the boxes move up, above it
-    if (f.y - dy >= T) moves.push({ d: dy, c: { cx: t.cx, cy: t.cy + dy / t.k, k: t.k } });
-    if (moves.length) return moves.sort((a, b) => a.d - b.d)[0].c;
-    // No slide keeps them all in view: zoom out into the larger free room (above the minimap, or right of it).
-    const pad = 24;
-    const rooms = [
-      { x: L, y: T, w: R - L, h: ob.y - T },
-      { x: ob.x + ob.w, y: T, w: R - ob.x - ob.w, h: Bm - T },
-    ].filter((a) => a.w > 2 * pad && a.h > 2 * pad);
-    let best: { k: number; sx: number; sy: number } | null = null;
-    for (const a of rooms) {
-      const k = clamp(Math.min((a.w - 2 * pad) / Math.max(fb.w, 1), (a.h - 2 * pad) / Math.max(fb.h, 1)), 0.06, 1.05);
-      if (!best || k > best.k) best = { k, sx: a.x + a.w / 2, sy: a.y + a.h / 2 };
-    }
-    if (!best) return t;
-    return { cx: fb.x + fb.w / 2 - (best.sx - vp.ox) / best.k, cy: fb.y + fb.h / 2 - (best.sy - vp.oy) / best.k, k: best.k };
   }
   type ZoomInterpolator = ((t: number) => [number, number, number]) & { duration: number };
   // van Wijk & Nuij smooth zoom (as in d3-interpolate's interpolateZoom), p = [cx, cy, width-in-world-units]
@@ -2929,48 +1974,17 @@ const MODE_BY_KEY: Record<string, Mode> = {
     userCam = true;
     flyTo(t, { mode: "ease", duration: 260 });
   }
-  // Map (Blueprint): fit the whole map; reveal a box only when it is off screen or too small to read.
-  // Readable floor: zoomed out, the cards switch to 19px labels (k < 0.72), which render at ≥ 11.4px from k = 0.6 — the size
-  // a 15px label has at 0.76 — and stay clear of the 0.47 zoom where name tags replace box text.
-  const MAP_READ_K = 0.6;
+  // Map (Blueprint): fit the whole map; reveal a box only when it is off screen or too small to read (MAP_READ_K).
   function fitMap(opts: FlyOpts = {}): void {
     if (!scene.layout) return;
     userCam = false;
-    flyTo(fitTarget(scene.layout.bounds, 1.35, 0), opts.instant ? { instant: true } : { mode: "ease", duration: 440 });
-  }
-  /** Where the Map opens (and re-opens after a relayout): the whole map when it fits at a readable zoom; otherwise the
-   *  readable floor, over the stretch holding the most changed boxes, clamped to the map. The overview shows the rest and
-   *  F fits everything. */
-  function mapHomeTarget(lay: MapLayout): Camera {
-    const fit = fitTarget(lay.bounds, 1.35, 0);
-    if (fit.k >= MAP_READ_K) return fit;
-    const k = MAP_READ_K;
-    const vp = viewport("map");
-    const vw = vp.uw / k;
-    const vh = vp.uh / k;
-    const B = lay.bounds;
-    const clampAxis = (c: number, half: number, b0: number, bl: number): number => (half * 2 >= bl ? b0 + bl / 2 : clamp(c, b0 + half, b0 + bl - half));
-    const changed = lay.cardIds.filter((id) => model.node(id)!.status !== "unchanged").map((id) => lay.rects.get(id)!);
-    const boxes = changed.length ? changed : lay.cardIds.map((id) => lay.rects.get(id)!);
-    const bb = boxOf(lay.cardIds.filter((id) => !changed.length || model.node(id)!.status !== "unchanged"), lay) || B;
-    const mid = { x: bb.x + bb.w / 2, y: bb.y + bb.h / 2 };
-    let best: { n: number; d: number; cx: number; cy: number } | null = null;
-    for (const c of [mid, ...boxes.map((r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 }))]) {
-      const cx = clampAxis(c.x, vw / 2, B.x, B.w);
-      const cy = clampAxis(c.y, vh / 2, B.y, B.h);
-      const x0 = cx - vw / 2;
-      const y0 = cy - vh / 2;
-      let n = 0;
-      for (const r of boxes) if (r.x >= x0 && r.y >= y0 && r.x + r.w <= x0 + vw && r.y + r.h <= y0 + vh) n++;
-      const d = Math.hypot(cx - mid.x, cy - mid.y);
-      if (!best || n > best.n || (n === best.n && d < best.d)) best = { n, d, cx, cy };
-    }
-    return { cx: best!.cx, cy: best!.cy, k };
+    flyTo(fitTarget(viewport(), scene.layout.bounds, 1.35, 0), opts.instant ? { instant: true } : { mode: "ease", duration: 440 });
   }
   function mapHome(opts: FlyOpts = {}): void {
     if (!scene.layout || scene.layout.mode !== "map") return;
     userCam = false;
-    flyTo(mapHomeTarget(scene.layout), opts.instant ? { instant: true } : { mode: "ease", duration: 440 });
+    // Where the Map opens (and re-opens after a relayout); the Overview shows the rest and F fits everything.
+    flyTo(mapHomeTarget(viewport("map"), scene.layout, (id) => model.node(id)!.status !== "unchanged"), opts.instant ? { instant: true } : { mode: "ease", duration: 440 });
   }
   function revealMap(id: string | null | undefined, opts: FlyOpts = {}): void {
     const lay = scene.layout;
@@ -2984,13 +1998,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
   // Lanes: the camera behaves like the original's scroll box: the board starts at the top-left and never scrolls past its edges.
   function lanesClamp(t: Camera): Camera {
     const lay = scene.layout;
-    if (!lay || lay.mode !== "lanes") return t;
-    const vp = viewport("lanes");
-    const hw = vp.uw / 2 / t.k;
-    const hh = vp.uh / 2 / t.k;
-    const x0 = clamp(t.cx - hw, 0, Math.max(0, lay.bounds.w - 2 * hw));
-    const y0 = clamp(t.cy - hh, 0, Math.max(0, lay.bounds.h - 2 * hh));
-    return { cx: x0 + hw, cy: y0 + hh, k: t.k };
+    return lay && lay.mode === "lanes" ? clampLanes(viewport("lanes"), t, lay.bounds) : t;
   }
   function lanesAt(x0: number, y0: number, k: number): Camera {
     const vp = viewport("lanes");
@@ -3002,42 +2010,6 @@ const MODE_BY_KEY: Record<string, Mode> = {
     const vp = viewport();
     const k = kClamp(Math.min(1, (vp.uw - 8) / lay.bounds.w));
     flyTo(lanesClamp({ cx: cam.cx, cy: cam.cy, k }), opts.instant ? { instant: true } : { mode: "ease", duration: 300 });
-  }
-  /** Lanes: the camera that shows a world box with a margin: centred on it at 100% (or closer, when the viewer zoomed
-   *  in), zoomed out only as far as it needs, down to Lanes' floor; along an axis that still does not fit, from its start. */
-  function lanesShow(b: Rect): Camera {
-    const vp = viewport("lanes");
-    const m = 40;
-    const k = kClamp(Math.min(Math.max(cam.k, 1), (vp.uw - 2 * m) / Math.max(b.w, 1), (vp.uh - 2 * m) / Math.max(b.h, 1)), "lanes");
-    const axis = (p: number, len: number, room: number): number => (len * k <= room - 2 * m + 0.5 ? p + len / 2 : p - m / k + room / 2 / k);
-    return lanesClamp({ cx: axis(b.x, b.w, vp.uw), cy: axis(b.y, b.h, vp.uh), k });
-  }
-  /** Lanes: the camera for a set of boxes (a story step's): lanesShow on all of them when they fit at Lanes' zoom floor;
-   *  otherwise, at that zoom, the window starting just before one of them that holds the most of them whole (the
-   *  earliest such window on a tie). */
-  function lanesShowMost(rects: Rect[]): Camera | null {
-    if (!rects.length) return null;
-    const x0 = Math.min(...rects.map((r) => r.x));
-    const y0 = Math.min(...rects.map((r) => r.y));
-    const fb = { x: x0, y: y0, w: Math.max(...rects.map((r) => r.x + r.w)) - x0, h: Math.max(...rects.map((r) => r.y + r.h)) - y0 };
-    const t = lanesShow(fb);
-    const vp = viewport("lanes");
-    const m = 40;
-    const fitsX = fb.w * t.k <= vp.uw - 2 * m + 0.5;
-    const fitsY = fb.h * t.k <= vp.uh - 2 * m + 0.5;
-    if (fitsX && fitsY) return t;
-    const vw = vp.uw / t.k;
-    const vh = vp.uh / t.k;
-    let best: { n: number; at: number; c: Camera } | null = null;
-    for (const r of rects) {
-      const c = lanesClamp({ cx: fitsX ? t.cx : r.x - m / t.k + vw / 2, cy: fitsY ? t.cy : r.y - m / t.k + vh / 2, k: t.k });
-      const wx = c.cx - vw / 2;
-      const wy = c.cy - vh / 2;
-      let n = 0;
-      for (const q of rects) if (q.x >= wx - 0.5 && q.y >= wy - 0.5 && q.x + q.w <= wx + vw + 0.5 && q.y + q.h <= wy + vh + 0.5) n++;
-      if (!best || n > best.n || (n === best.n && wx + wy < best.at)) best = { n, at: wx + wy, c };
-    }
-    return best!.c;
   }
   /** Scroll so the focused lane's first boxes are in view (from `opts.from`, a camera, rather than the current one). */
   function revealLane(key: string, opts: FlyOpts = {}): void {
@@ -3566,8 +2538,8 @@ const MODE_BY_KEY: Record<string, Mode> = {
     const v = getView(lvl, S.concept);
     const lvlLabel = P.levelInfo(lvl).label;
     // Map: what its filters leave drawn (Changed only, Hide others, Stack repeats), for the counts and the step's hints.
-    const proj = S.mode === "map" ? projectMap(S) : null;
-    const leaves = proj ? [...proj.visible].filter((id) => !proj.isContainer.has(id)).map((id) => model.node(id)!) : v.leaves;
+    const proj = S.mode === "map" ? mapView(S) : null;
+    const leaves = (proj ?? v).leaves;
     const filters = proj ? mapFilterNames() : [];
     const filtersHtml = andList(filters.map((f) => `<b>${esc(f)}</b>`));
     let html = "";
@@ -3586,7 +2558,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       if (proj) {
         const vAll = getView(lvl, S.concept, true, S.stacked);
         hidden = st.nodeIds.filter((id) => {
-          const r = repIn((x) => vAll.visible.has(x), id, S.stacked);
+          const r = vAll.rep(id);
           return !!r && !proj.visible.has(r);
         });
       }
@@ -3598,7 +2570,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       if (st.evidence.length) html += `<div class="mini-h">In the code</div>${evidenceList(st.evidence, 5)}`;
       // Nodes drawn inside a box at this level (not those the filters removed: a deeper level would not show them).
       const deep = st.nodeIds.filter((id) => !v.visible.has(id) && !hidden.includes(id));
-      const repNow = (id: string): string | null => (proj ? repIn((x) => proj.visible.has(x), id, S.stacked) : v.rep(id));
+      const repNow = (id: string): string | null => (proj ?? v).rep(id);
       if (deep.length) {
         const need = Math.min(model.maxLevel, Math.max(...deep.map((id) => model.node(id)!.level)));
         const reps = [...new Set(deep.map(repNow).filter((x): x is string => Boolean(x)))].map((id) => model.node(id)!.label);
@@ -3616,7 +2588,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       }
     } else {
       const nBoxes = leaves.length;
-      const nEdges = proj ? proj.edges.length : v.edges.length;
+      const nEdges = (proj ?? v).edges.length;
       html += `<p class="desc">All ${nBoxes} box${nBoxes === 1 ? "" : "es"} and ${nEdges} connection${nEdges === 1 ? "" : "s"} ${filters.length ? "drawn " : ""}at ${esc(lvlLabel.toLowerCase())} detail${filters.length ? `, with ${filtersHtml} on` : ""}. Hover a box to trace its connections; click it to inspect.</p>`;
       if (HIGHLIGHTS.length) {
         html += `<div class="mini-h">Recap</div><ol class="recap">${STEPS.filter((s): s is HighlightStep => s.type === "highlight")
@@ -4253,11 +3225,12 @@ const MODE_BY_KEY: Record<string, Mode> = {
       ${crumbs ? `<div class="crumbs">${crumbs}</div>` : ""}
       <div class="tagrow">${statusChip(n.status, "", ST[n.status].label).replace("<b></b>", "")}${steps.map((st) => `<button class="cchip" type="button" data-go="${st.n}" title="${esc(st.title)}${tourShown() ? "" : isAlt() ? " (opens the tour on the Map)" : " (opens the tour)"}">Step ${st.n}</button>`).join("")}</div>`;
     html += placementHint(n);
-    const usage = model.nodeUsage(n.id);
-    if (usage.unwired) {
-      html += `<div class="hint ins-hint">${UIICON.info}<div><b>New library with no runtime callers.</b>${usage.usageDetail ? ` ${esc(usage.usageDetail)}` : ""}</div></div>`;
-    } else if (n.level === 0 && usage.scopeTag && n.kind !== "infra") {
-      html += `<div class="hint ins-hint">${UIICON.info}<div>Only <b>${esc(usage.scopeTag.replace(/ only$/, ""))}</b> changed in this ${esc(kindLabel(n.kind))}; no production source files changed.</div></div>`;
+    const scope = model.scope.box(n.id);
+    if (scope.unwired) {
+      const detail = usageDetail(scope, labelOf);
+      html += `<div class="hint ins-hint">${UIICON.info}<div><b>New library with no runtime callers.</b>${detail ? ` ${esc(detail)}` : ""}</div></div>`;
+    } else if (n.level === 0 && scope.only?.length && n.kind !== "infra") {
+      html += `<div class="hint ins-hint">${UIICON.info}<div>Only <b>${esc(rolesText(scope.only))}</b> changed in this ${esc(kindLabel(n.kind))}; no production source files changed.</div></div>`;
     }
     if (n.summary) html += `<p class="i-sum">${esc(n.summary)}</p>`;
     html += `<dl class="facts">`;
@@ -4904,55 +3877,54 @@ const MODE_BY_KEY: Record<string, Mode> = {
   }
 
   // ---------- URL hash edits (back/forward, pasted links) ----------
+  /** Apply a link as one move: every key is read first (app/page/nav.ts), the steps below change the page without
+   *  writing the link, and the link is written once at the end, normalized (v=tour becomes v=map&tour=1). */
   function onHashChange(): void {
-    const h = P.hashState.read();
-    const mode: Mode = h.raw.v && MODES.includes(h.raw.v as Mode) ? (h.raw.v as Mode) : "map";
-    const tour = tourIn(h.raw);
-    const R = levelRange(mode);
-    const L = h.detail !== null && Number.isInteger(h.detail) && h.detail >= R.min && h.detail <= R.max ? h.detail : h.raw.z === "concepts" ? model.minLevel : clamp(S.level ?? R.min, R.min, R.max);
-    const c = h.concept && model.conceptById.has(h.concept) ? h.concept : "all";
-    const s = h.selected && model.nodes.has(h.selected) ? h.selected : null;
-    const step = clamp(parseInt(h.raw.step ?? "", 10) || 0, 0, LAST);
-    const changed = h.raw.changed === "1";
-    const hide = h.raw.hide === "1";
-    const stacked = h.raw.stack === "1" && model.stacks.length > 0;
-    if (changed !== S.changedOnly || hide !== S.hideOthers || stacked !== S.stacked) {
-      S.changedOnly = changed;
-      S.hideOthers = hide;
-      S.stacked = stacked;
-      updateMapTools();
-      if (S.mode === "map" && mode === "map")
-        relayout({
-          after: () => {
-            (tourFrames() ? frameStep : mapHome)();
-            if (tourShown()) updateRail(false);
-          },
-        });
+    const to = readHash(location.hash, NAV);
+    if (to.level === null) {
+      const R = levelRange(to.mode);
+      to.level = clamp(S.level ?? R.min, R.min, R.max);
     }
-    if (mode !== S.mode) {
-      Object.assign(S, { level: L, concept: c, selected: s, step, tour });
-      updateDetail();
-      dialAngle = (conceptIndex(S.concept) * 360) / model.concepts.length;
-      setKnobAngle(dialAngle, false);
-      updateDial();
-      setMode(mode);
-      return;
-    }
-    if (c !== S.concept) setConcept(c);
-    if (L !== S.level) setLevel(L);
-    if (s !== S.selected) select(s, { center: true });
-    if (tour !== S.tour && !isAlt()) setTour(tour, { step });
-    else if (tour !== S.tour) {
-      // Pseudocode, Patterns, Migration: the tour is kept (hidden) for when Map or Lanes comes back.
-      Object.assign(S, { tour, step });
-      updateTourChrome();
-      writeHash(); // setConcept, setLevel and select above wrote the link before the tour changed
-    } else if (step !== S.step) {
-      if (tourShown()) go(step);
-      else {
-        S.step = step;
-        writeHash();
+    const ch = diffNav(navState(), to);
+    hashHeld++;
+    try {
+      if (ch.filters) {
+        S.changedOnly = to.changedOnly;
+        S.hideOthers = to.hideOthers;
+        S.stacked = to.stacked;
+        updateMapTools();
+        if (S.mode === "map" && to.mode === "map")
+          relayout({
+            after: () => {
+              (tourFrames() ? frameStep : mapHome)();
+              if (tourShown()) updateRail(false);
+            },
+          });
       }
+      if (ch.mode) {
+        Object.assign(S, { level: to.level, concept: to.concept, selected: to.selected, step: to.step, tour: to.tour });
+        updateDetail();
+        dialAngle = (conceptIndex(S.concept) * 360) / model.concepts.length;
+        setKnobAngle(dialAngle, false);
+        updateDial();
+        setMode(to.mode);
+        return;
+      }
+      if (ch.concept) setConcept(to.concept);
+      if (ch.level) setLevel(to.level);
+      if (ch.selected) select(to.selected, { center: true });
+      if (ch.tour && !isAlt()) setTour(to.tour, { step: to.step });
+      else if (ch.tour) {
+        // Pseudocode, Patterns, Migration: the tour is kept (hidden) for when Map or Lanes comes back.
+        Object.assign(S, { tour: to.tour, step: to.step });
+        updateTourChrome();
+      } else if (ch.step) {
+        if (tourShown()) go(to.step);
+        else S.step = to.step;
+      }
+    } finally {
+      hashHeld--;
+      writeHash();
     }
   }
 
@@ -4973,9 +3945,9 @@ const MODE_BY_KEY: Record<string, Mode> = {
   const baseName = (p: string): string => p.slice(p.lastIndexOf("/") + 1);
   const sumOf = <T>(xs: T[], f: (x: T) => number): number => xs.reduce((a, x) => a + f(x), 0);
   const fmtN = (n: number): string => Number(n).toLocaleString("en-US");
-  const tagColor = (tag: string | null | undefined): string => (tag && PAT.has(tag) ? PAT.get(tag)!.color : tag && tag[0] === "~" ? "var(--faint)" : "transparent");
+  const tagColor = (tag: string | null | undefined): string => (tag && PAT.has(tag) ? PAT.get(tag)!.color : lineClass(tag) === "auto" ? "var(--faint)" : "transparent");
   const tagName = (tag: string | null | undefined): string =>
-    tag && PAT.has(tag) ? PAT.get(tag)!.label : tag && tag[0] === "~" ? `repeated ×${AUTO.get(tag) ? AUTO.get(tag)!.files.length : "?"}` : "";
+    tag && PAT.has(tag) ? PAT.get(tag)!.label : tag && lineClass(tag) === "auto" ? `repeated ×${AUTO.get(tag) ? AUTO.get(tag)!.files.length : "?"}` : "";
   const pairOf = (path: string): ConfigPair | null => (CH ? CH.pairs.find((p) => p.before === path || p.after.includes(path)) || null : null);
   const verdictChip = (v: string): string => `<span class="verdict v-${esc(v)}">${esc(own(VERDICT, v) || v)}</span>`;
   const unitLabel = (id: string): string => (model.nodes.has(id) ? model.node(id)!.label : String(id).replace(/^src\/(apps|libs|scripts|examples|database)\//, ""));
@@ -5013,13 +3985,14 @@ const MODE_BY_KEY: Record<string, Mode> = {
   /** One-off lines and hunk headers stay, with 2 lines of context; runs of 3+ other lines fold into a summary row. */
   function diffHtml(f: AnalyzedFile, collapse: boolean): string {
     const rows = f.lines.map(([s, t, tag]) => {
-      if (s === "@") return { kind: "hunk", html: `<div class="dl hunk"><span></span><span></span><span>${esc(t)}</span><span></span></div>` };
-      const changed = s === "+" || s === "-";
-      const novel = changed && tag === "n";
-      const color = changed && !novel ? tagColor(tag) : "";
+      if (s === "@") return { kind: "hunk", tag, html: `<div class="dl hunk"><span></span><span></span><span>${esc(t)}</span><span></span></div>` };
+      const cls = s === "+" || s === "-" ? lineClass(tag) : null;
+      const novel = cls === "novel";
+      const color = cls && !novel ? tagColor(tag) : "";
       return {
-        kind: !changed ? "ctx" : novel ? "novel" : tag,
-        html: `<div class="dl ${!changed ? "ctx" : novel ? `novel ${s === "+" ? "add" : "rem"}` : "pat"}"${color ? ` style="--pc:${color}"` : ""}><span class="bar"></span><span class="gut">${changed ? s : ""}</span><span>${esc(t) || " "}</span><span class="tag">${changed && !novel && tag !== "t" ? esc(tagName(tag)) : ""}</span></div>`,
+        kind: !cls ? "ctx" : novel ? "novel" : "repeat",
+        tag,
+        html: `<div class="dl ${!cls ? "ctx" : novel ? `novel ${s === "+" ? "add" : "rem"}` : "pat"}"${color ? ` style="--pc:${color}"` : ""}><span class="bar"></span><span class="gut">${cls ? s : ""}</span><span>${esc(t) || " "}</span><span class="tag">${cls && !novel && cls !== "trivial" ? esc(tagName(tag)) : ""}</span></div>`,
       };
     });
     if (!collapse) return `<div class="ddiff">${rows.map((r) => r.html).join("")}</div>`;
@@ -5039,7 +4012,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       else {
         const counts = new Map<string, number>();
         for (let k = i; k < j; k++) {
-          const what = rows[k].kind === "ctx" ? "context" : rows[k].kind === "t" ? "punctuation" : tagName(rows[k].kind) || "other";
+          const what = rows[k].kind === "ctx" ? "context" : lineClass(rows[k].tag) === "trivial" ? "punctuation" : tagName(rows[k].tag) || "other";
           counts.set(what, (counts.get(what) || 0) + 1);
         }
         out += `<button type="button" class="dfold" data-dr="fold">⋯ ${j - i} lines folded: ${esc([...counts].map(([k, n]) => `${n} ${k}`).join(" · "))}</button><div hidden>${rows.slice(i, j).map((r) => r.html).join("")}</div>`;
@@ -5061,7 +4034,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
     if (!f) return;
     let all = opts.all ?? f.novel === 0;
     const render = (): void => {
-      const tags = [...new Set(f.lines.map((x) => x[2]).filter((t): t is string => Boolean(t) && t !== "n" && t !== "t"))];
+      const tags = [...new Set(f.lines.map((x) => x[2]).filter((t): t is string => lineClass(t) === "pattern" || lineClass(t) === "auto"))];
       const pair = pairOf(path);
       const node = fileNodeByPath.get(path);
       const tools = [
@@ -5069,7 +4042,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
         pair ? `<button type="button" class="dchip" data-dr="pair">Before ↔ after</button>` : "",
         node && S.selected !== node.id ? `<button type="button" class="dchip" data-jump="${esc(node.id)}">Inspect</button>` : "",
         ...tags.filter((t) => PAT.has(t)).map((t) => `<span class="dchip static"><span class="psw" style="background:${tagColor(t)}"></span>${esc(PAT.get(t)!.label)}</span>`),
-        tags.some((t) => t[0] === "~") ? `<span class="dchip static"><span class="psw" style="background:var(--faint)"></span>auto-detected repeats</span>` : "",
+        tags.some((t) => lineClass(t) === "auto") ? `<span class="dchip static"><span class="psw" style="background:var(--faint)"></span>auto-detected repeats</span>` : "",
       ].join("");
       const sub = `${stChip(f.status)} <span class="cnt">${esc(P.fmtLines(node ? node.linesTotal : null) || "")}</span> · <b class="novel-n">${f.novel}</b> one-off of ${f.changed} changed lines${f.generated ? " · generated" : ""}${
         node && node.summary ? `<div class="dr-sum">${esc(node.summary)}</div>` : ""
@@ -5148,7 +4121,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
       const arg = v.slice(i + 1);
       if (kind === "file") openDiff(arg);
       else if (kind === "pat" && PAT.has(arg)) openFileList(PAT.get(arg)!.name, PAT.get(arg)!.files, `${PAT.get(arg)!.variants.length} with extra one-off code`);
-      else if (kind === "unit" && CH) openFileList(unitLabel(arg), CH.files.filter((f) => (f.pkg ?? f.area) === arg).map((f) => f.path), arg);
+      else if (kind === "unit" && CH) openFileList(unitLabel(arg), CH.files.filter((f) => f.unit === arg).map((f) => f.path), arg);
       else if (kind === "pair" && CH && CH.pairs[Number(arg)]) openPair(CH.pairs[Number(arg)]);
     });
     // Stack controls: turn "Stack repeats" on (and select a stack), from the inspector and the Patterns cards.
@@ -5212,432 +4185,14 @@ const MODE_BY_KEY: Record<string, Mode> = {
   // no label for the whole PR, a concept's or box's label higher up, a path and line number for files and code. Where the
   // graph has no pseudocode for a box, the boxes inside it stand in, down to a file's code. Clicking a block zooms into
   // it; the Detail slider, = and −, and ⌃/⌘ + scroll zoom too, and the block in view stays in place across the zoom.
-  const PS_CAP = 30; // code rows per block; the rest folds into "⋯ N more lines", which opens the file's diff
-  const psRowsCache = new Map<string, PsDiffRow[] | null>();
-  const psCache = new Map<string, PsBlock[]>();
+  const PS = createPseudocode(model, CH);
+  const psBlocks = PS.blocks;
+  const psRoots = PS.roots;
   let psShown: PsBlock[] = []; // the blocks on the page, by data-i
-  /** A file's diff as rows { t: "+" | "-" | " ", text, n, hunk, h }: n is the line number after the PR (none on removed
-   *  lines, except in a deleted file); hunk marks a hunk's first row, and h names its hunk by the lines it starts at. */
-  function psDiffRows(path: string | null | undefined): PsDiffRow[] | null {
-    if (!path) return null;
-    if (psRowsCache.has(path)) return psRowsCache.get(path)!;
-    const f = CHF.get(path);
-    let rows: PsDiffRow[] | null = null;
-    if (f && !f.generated && f.lines.length) {
-      rows = [];
-      let base = 0;
-      let head = 0;
-      let hunk = false;
-      let h = "";
-      for (const [s, t] of f.lines) {
-        if (s === "@") {
-          const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(t);
-          if (m) (base = Number(m[1])), (head = Number(m[2])), (h = `${m[1]},${m[2]}`);
-          hunk = true;
-          continue;
-        }
-        if (s !== "+" && s !== "-" && s !== " ") continue;
-        // One gutter, numbered like the file after the PR; a deleted file keeps its old numbers.
-        rows.push({ t: s, text: t, n: s !== "-" ? head : f.status === "removed" ? base : null, hunk, h });
-        hunk = false;
-        if (s !== "+") base++;
-        if (s !== "-") head++;
-      }
-    }
-    psRowsCache.set(path, rows);
-    return rows;
-  }
-  /** Changed rows of rows[from, to) with one row of context around each run; skipped stretches become gaps. Changed
-   *  rows flagged in `ignore` count as context; a gap counts the changed rows it folds (`hidden`), and one closes the
-   *  block when such rows come after the last row shown. */
-  function psCondense(rows: PsDiffRow[], from = 0, to = rows.length, ignore: boolean[] | null = null): PsAnyRow[] {
-    const changed = (i: number): boolean => rows[i].t !== " " && !(ignore && ignore[i]);
-    const keep = new Set<number>();
-    for (let i = from; i < to; i++) if (changed(i)) for (let j = Math.max(from, i - 1); j <= Math.min(to - 1, i + 1); j++) keep.add(j);
-    const out: PsAnyRow[] = [];
-    let skipped = false;
-    let hidden = 0;
-    const gap = (): void => {
-      const last = out[out.length - 1];
-      if (last && last.gap) last.hidden += hidden;
-      else out.push({ gap: true, hidden });
-      hidden = 0;
-    };
-    for (let i = from; i < to; i++) {
-      if (!keep.has(i)) {
-        if (out.length || rows[i].t !== " ") skipped = true;
-        if (rows[i].t !== " ") hidden++;
-        continue;
-      }
-      if (skipped || (out.length && rows[i].hunk)) gap();
-      skipped = false;
-      out.push(rows[i]);
-    }
-    if (hidden) gap();
-    return out;
-  }
-  /** Import, re-export and require statements, by their first line. */
-  const PS_IMPORT = /^(import\b|export\s+(type\s+)?(\*|\{)|(const|let|var)\s+[\w{},\s]+=\s*require\()/;
-  /** Brackets a line leaves open: ( and { minus ) and }. A statement continues while some are open. */
-  const psOpens = (t: string): number => (t.match(/[({]/g) || []).length - (t.match(/[)}]/g) || []).length;
-  /** Which rows are import or re-export statements, a statement spread over several lines included. */
-  function psImportFlags(rows: PsDiffRow[]): boolean[] {
-    const flags = rows.map(() => false);
-    let open = 0;
-    rows.forEach((r, i) => {
-      if (r.hunk) open = 0;
-      const t = r.text.trim();
-      if (open > 0 || PS_IMPORT.test(t)) {
-        flags[i] = true;
-        open = Math.max(0, open + psOpens(t));
-      }
-    });
-    return flags;
-  }
-  /** The rows a file's code block shows: a whole file added or deleted starts at its first code (license header,
-   *  comments and imports fold); a modified file leaves out import-only changes when it has others. What folds is
-   *  counted in the gap that stands for it, which opens the file's whole diff. */
-  function psFileRows(n: ModelNode): PsAnyRow[] | null {
-    const rows = psDiffRows(n.path);
-    if (!rows || !rows.length) return null;
-    const whole = n.status === "added" || n.status === "removed";
-    const start = whole ? psPreamble(rows, n.path) : 0;
-    let ignore: boolean[] | null = null;
-    if (!whole) {
-      const imp = psImportFlags(rows);
-      if (rows.some((r, i) => r.t !== " " && !imp[i])) ignore = imp;
-    }
-    const shown = psCondense(rows, start, rows.length, ignore);
-    if (!start || !shown.length) return shown;
-    const pre = rows.slice(0, start).filter((r) => r.t !== " ").length;
-    if (shown[0].gap) shown[0].hidden += pre;
-    else shown.unshift({ gap: true, hidden: pre });
-    return shown;
-  }
-  /** A symbol's verbatim excerpt ("+"/"-"/" " lines, "@@" between ranges) as unnumbered rows, for an excerpt the page
-   *  cannot find in the file's diff (no change analysis, or a file too large to embed). */
-  function psExcerptRows(code: string): PsAnyRow[] {
-    const out: PsAnyRow[] = [];
-    for (const l of code.replace(/\s+$/, "").split("\n")) {
-      if (l.startsWith("@@")) {
-        if (out.length && !out[out.length - 1].gap) out.push({ gap: true, hidden: 0 });
-      } else if (!l.startsWith("\\")) out.push({ t: l[0] === "+" || l[0] === "-" ? l[0] : " ", text: l.slice(1), n: null });
-    }
-    return out;
-  }
-  /** The rows of its file's diff a symbol covers: its excerpt's ranges, each found as consecutive rows of one hunk (the
-   *  hunk its "@@" header names, when it has one), or without an excerpt the changed run that first names it (with a
-   *  row of context each side). Null when the excerpt is not found in the diff. */
-  function psSymbolIdx(n: ModelNode, rows: PsDiffRow[]): Set<number> | null {
-    const idx = new Set<number>();
-    if (n.code) {
-      const segs: { h: string | null; lines: string[] }[] = [{ h: null, lines: [] }];
-      for (const l of n.code.replace(/\s+$/, "").split("\n")) {
-        if (l.startsWith("@@")) {
-          const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
-          segs.push({ h: m ? `${m[1]},${m[2]}` : null, lines: [] });
-        } else if (!l.startsWith("\\")) segs[segs.length - 1].lines.push(l === "" ? " " : l);
-      }
-      for (const seg of segs.filter((x) => x.lines.length)) {
-        const fits = (i: number): boolean =>
-          seg.lines.every((l, j) => {
-            const r = rows[i + j];
-            return Boolean(r && (j === 0 || !r.hunk) && r.t === l[0] && r.text === l.slice(1));
-          });
-        let at = -1;
-        for (let i = 0; i + seg.lines.length <= rows.length && at < 0; i++) if ((!seg.h || rows[i].h === seg.h) && fits(i)) at = i;
-        if (at < 0) return null;
-        for (let j = 0; j < seg.lines.length; j++) idx.add(at + j);
-      }
-      return idx;
-    }
-    const name = n.label.replace(/[(<].*$/, "").trim();
-    const i = name.length < 3 ? -1 : rows.findIndex((r) => r.t !== " " && r.text.includes(name));
-    if (i < 0) return idx;
-    let a = i;
-    let b = i;
-    while (a > 0 && !rows[a].hunk && rows[a - 1].t !== " " && i - a < 6) a--;
-    while (b + 1 < rows.length && !rows[b + 1].hunk && rows[b + 1].t !== " " && b - a < 13) b++;
-    for (let j = Math.max(0, a - 1); j <= Math.min(rows.length - 1, b + 1); j++) idx.add(j);
-    return idx;
-  }
-  /** Rows at the given indexes, in order, with a gap wherever the diff skips lines. */
-  function psRowsAt(rows: PsDiffRow[], idx: Set<number>): PsAnyRow[] {
-    const out: PsAnyRow[] = [];
-    let prev = -2;
-    for (const i of [...idx].sort((a, b) => a - b)) {
-      if (out.length && (i !== prev + 1 || rows[i].hunk)) out.push({ gap: true, hidden: 0 });
-      out.push(rows[i]);
-      prev = i;
-    }
-    return out;
-  }
-  interface PsSymbolGroup {
-    node: ModelNode;
-    idx: Set<number>;
-    min: number;
-    max: number;
-  }
-  /** Symbols of one file found in its diff, as row ranges: ranges that overlap or nearly touch merge into one (the
-   *  first symbol's), so no line shows twice. An excerpt not found in the diff becomes an unnumbered block of its own.
-   *  A generated file shows no code. */
-  function psSymbolGroups(syms: ModelNode[], path: string | null): { rows: PsDiffRow[] | null; merged: PsSymbolGroup[]; loose: PsBlock[] } {
-    const f = path ? CHF.get(path) : null;
-    if (f && f.generated) return { rows: null, merged: [], loose: [] };
-    const rows = path ? psDiffRows(path) : null;
-    const groups: PsSymbolGroup[] = [];
-    const loose: PsBlock[] = [];
-    for (const s of syms) {
-      const idx = rows ? psSymbolIdx(s, rows) : null;
-      if (idx && idx.size) groups.push({ node: s, idx, min: Math.min(...idx), max: Math.max(...idx) });
-      else if (!idx && s.code) loose.push(psCodeBlock(s, path, psExcerptRows(s.code)));
-    }
-    groups.sort((a, b) => a.min - b.min);
-    const merged: PsSymbolGroup[] = [];
-    for (const g of groups) {
-      const last = merged[merged.length - 1];
-      if (last && g.min <= last.max + 3) {
-        g.idx.forEach((i) => last.idx.add(i));
-        last.max = Math.max(last.max, g.max);
-      } else merged.push(g);
-    }
-    return { rows, merged, loose };
-  }
-  function psSymbolBlocks(syms: ModelNode[], path: string | null): PsBlock[] {
-    const { rows, merged, loose } = psSymbolGroups(syms, path);
-    return [...(rows ? merged.map((g) => psCodeBlock(g.node, path, psRowsAt(rows, g.idx))) : []), ...loose];
-  }
-  /** A file at Code: every row its code block shows plus its symbols' ranges, cut where a symbol begins and ends, so
-   *  each changed symbol shows under its own label and the changed lines between symbols stay under the file's. */
-  function psFileCodeBySymbol(n: ModelNode, syms: ModelNode[]): PsBlock[] {
-    const rows = psDiffRows(n.path);
-    const shown = rows ? psFileRows(n) : null;
-    if (!syms.length || !shown || !rows || !n.path) return syms.length ? psSymbolBlocks(syms, n.path ?? null) : psFileCode(n);
-    const path = n.path;
-    const { merged, loose } = psSymbolGroups(syms, path);
-    const at = new Map<PsDiffRow, number>(rows.map((r, i) => [r, i]));
-    const keep = new Set<number>(shown.filter((r): r is PsDiffRow => !r.gap).map((r) => at.get(r)!));
-    for (const g of merged) g.idx.forEach((i) => keep.add(i));
-    // A symbol owns its range and the context row on either side of it.
-    const owner = (i: number): PsSymbolGroup | null =>
-      merged.find((g) => i >= g.min && i <= g.max) || (rows[i].t === " " && merged.find((g) => (i === g.min - 1 || i === g.max + 1) && !rows[Math.max(i, g.min)].hunk)) || null;
-    const changedIn = (a: number, b: number): number => {
-      let k = 0;
-      for (let j = a; j < b; j++) if (rows[j].t !== " ") k++;
-      return k;
-    };
-    const segs: { g: PsSymbolGroup | null; rows: PsAnyRow[] }[] = [];
-    const push = (g: PsSymbolGroup | null, row: PsAnyRow): void => {
-      let seg = segs[segs.length - 1];
-      if (!seg || seg.g !== g) segs.push((seg = { g, rows: [] }));
-      seg.rows.push(row);
-    };
-    let prev = -1;
-    for (const i of [...keep].sort((a, b) => a - b)) {
-      const g = owner(i);
-      const last = segs[segs.length - 1];
-      const hidden = changedIn(prev + 1, i);
-      // Folded lines inside a symbol's range are the symbol's; elsewhere (imports, a file's head) they are the file's.
-      if (hidden) push(last && g && last.g === g ? g : null, { gap: true, hidden });
-      else if (last && last.g === g && (i !== prev + 1 || rows[i].hunk)) last.rows.push({ gap: true, hidden: 0 });
-      push(g, rows[i]);
-      prev = i;
-    }
-    const tail = changedIn(prev + 1, rows.length);
-    if (tail) push(null, { gap: true, hidden: tail });
-    // A stretch of the file's that is only folded lines (its imports, say) joins the block after it, or before it.
-    segs.forEach((seg, k) => {
-      if (seg.g || seg.rows.some((r) => !r.gap)) return;
-      const next = segs.slice(k + 1).find((x) => x.rows.length);
-      const prevSeg = segs.slice(0, k).reverse().find((x) => x.rows.length);
-      if (next) next.rows.unshift(...seg.rows);
-      else if (prevSeg) prevSeg.rows.push(...seg.rows);
-      else return;
-      seg.rows = [];
-    });
-    // The file's own stretches between symbols show when they change something.
-    const blocks = segs.filter((s) => s.g || s.rows.some((r) => (r.gap ? r.hidden : r.t !== " "))).map((s) => psCodeBlock(s.g ? s.g.node : n, path, s.rows));
-    const f = CHF.get(path);
-    if (f && f.omitted && blocks.length) blocks[blocks.length - 1].more = (blocks[blocks.length - 1].more || 0) + f.omitted;
-    return [...blocks, ...loose];
-  }
-  const psRowsOf = (text: string): PsDiffRow[] =>
-    text
-      .replace(/\s+$/, "")
-      .split("\n")
-      .map((l): PsDiffRow => (l[0] === "+" || l[0] === "-" ? { t: l[0], text: l.slice(1) } : { t: " ", text: l[0] === " " ? l.slice(1) : l }));
-  const psFirstLine = (rows: PsAnyRow[]): number | null => {
-    const r = rows.find((x): x is PsDiffRow => !x.gap && x.t !== " " && Boolean(x.n)) || rows.find((x): x is PsDiffRow => !x.gap && Boolean(x.n));
-    return r ? (r.n ?? null) : null;
-  };
-  const psFileOf = (n: ModelNode): ModelNode | null => {
-    if (n.level === 2 && n.path) return n;
-    for (let i = n.ancestors.length - 1; i >= 0; i--) {
-      const a = model.node(n.ancestors[i]);
-      if (a && a.level === 2 && a.path) return a;
-    }
-    return null;
-  };
-  function psPseudoBlock(n: ModelNode, text: string): PsBlock {
-    const file = n.level === 2 && n.path ? n.path : null;
-    const rows = file ? psFileRows(n) : null; // the label points where the file's code block starts
-    return { node: n.id, rows: psRowsOf(text), code: false, path: file, label: file ? { path: file, line: rows ? psFirstLine(rows) : null } : { text: n.label } };
-  }
-  /** At most PS_CAP rows of code; the changed rows past them, those its gaps fold and `extra` (changed lines the page
-   *  could not embed) count in "⋯ N more lines". */
-  function psCodeBlock(n: ModelNode, path: string | null, rows: PsAnyRow[], extra = 0): PsBlock {
-    let shown = 0;
-    let cut = rows.length;
-    for (let i = 0; i < rows.length; i++)
-      if (!rows[i].gap && ++shown > PS_CAP) {
-        cut = i;
-        break;
-      }
-    const kept = rows.slice(0, cut);
-    while (kept.length) {
-      const tail = kept[kept.length - 1];
-      if (tail.gap && !tail.hidden) kept.pop();
-      else break;
-    }
-    const more = rows.slice(cut).reduce((k, r) => k + (r.gap ? r.hidden || 0 : r.t !== " " ? 1 : 0), 0) + extra;
-    return { node: n.id, rows: kept, code: true, path, more, label: path ? { path, line: psFirstLine(kept) } : { text: n.label } };
-  }
-  function psFileCode(n: ModelNode): PsBlock[] {
-    const f = n.path ? CHF.get(n.path) : undefined;
-    if (!f || f.generated || !n.path) return [];
-    const rows = psFileRows(n);
-    const extra = f.omitted || 0; // changed lines the page could not embed; the fold's drawer says so
-    if (rows && rows.length) return [psCodeBlock(n, n.path, rows, extra)];
-    return extra ? [{ node: n.id, rows: [], code: true, path: n.path, more: extra, label: { path: n.path, line: null } }] : [];
-  }
-  /** Rows of a file's head before its first code: blank lines, comments, imports and re-exports, "use strict". */
-  function psPreamble(rows: PsDiffRow[], path: string | null | undefined): number {
-    const hashComments = !/\.(css|scss|sass|less|md|mdx|markdown|rst|txt|html?)$/i.test(path || ""); // "#" starts a selector or a title there
-    let i = 0;
-    let inComment = false;
-    let open = 0;
-    for (; i < rows.length; i++) {
-      const t = rows[i].text.trim();
-      if (inComment) {
-        if (t.includes("*/")) inComment = false;
-        continue;
-      }
-      if (open > 0) {
-        open = Math.max(0, open + psOpens(t)); // an import spread over several lines
-        continue;
-      }
-      if (t === "" || t.startsWith("//") || (hashComments && t.startsWith("#")) || /^['"]use strict['"];?$/.test(t)) continue;
-      if (t.startsWith("/*")) {
-        inComment = !t.includes("*/");
-        continue;
-      }
-      if (PS_IMPORT.test(t)) {
-        open = Math.max(0, psOpens(t));
-        continue;
-      }
-      break;
-    }
-    return i < rows.length ? i : 0;
-  }
-  const psKids = (n: ModelNode, concept: string): ModelNode[] => n.children.filter((c) => c.changedDeep && model.nodeMatches(c, concept));
-  /** The blocks that show box n at detail L: its pseudocode, else what is inside it, down to the code. Pseudocode on an
-   *  unchanged box is ignored (the validator warns about it). */
-  function psBlocksFor(n: ModelNode, L: number, concept: string): PsBlock[] {
-    const text = n.status === "unchanged" ? null : pseudoOf(n.pseudocode);
-    if (n.level >= 3) {
-      if (n.status === "unchanged") return [];
-      const file = psFileOf(n);
-      const code = psSymbolBlocks([n], file?.path ?? null);
-      return code.length ? code : text ? [psPseudoBlock(n, text)] : [];
-    }
-    if (n.level === 2 && n.path) {
-      if (L <= 2 && text) return [psPseudoBlock(n, text)];
-      const code = L >= 3 ? psFileCodeBySymbol(n, psKids(n, concept).filter((c) => c.level >= 3 && c.status !== "unchanged")) : psFileCode(n);
-      return code.length ? code : text ? [psPseudoBlock(n, text)] : [];
-    }
-    const kids = psKids(n, concept);
-    if (text && (L <= n.level || !kids.length)) return [psPseudoBlock(n, text)];
-    const parts = kids.flatMap((c) => psBlocksFor(c, L, concept));
-    return parts.length || !text ? parts : [psPseudoBlock(n, text)];
-  }
-  /** Services in concept order (user-facing first), then graph order, so every level reads in the same order. */
-  function psRoots(concept: string): ModelNode[] {
-    const ci = (n: ModelNode): number => {
-      const i = model.concepts.findIndex((c) => c.id === n.primaryConcept);
-      return i < 0 ? 1e9 : i;
-    };
-    return model.roots.filter((r) => r.changedDeep && model.nodeMatches(r, concept)).sort((a, b) => ci(a) - ci(b) || (ordIndex.get(a.id) ?? 0) - (ordIndex.get(b.id) ?? 0));
-  }
-  function psConceptBlock(cid: string): PsBlock | null {
-    const c = model.conceptById.get(cid);
-    const text = c && cid !== "all" ? pseudoOf(c.pseudocode) : null;
-    if (!c || !text) return null;
-    const cn = model.conceptNodes.find((x) => x.concept === cid);
-    return { node: cn ? cn.id : null, concept: cid, rows: psRowsOf(text), code: false, path: null, label: { text: c.label } };
-  }
-  function psBlocks(L: number, concept: string): PsBlock[] {
-    const key = `${L}|${concept}`;
-    if (psCache.has(key)) return psCache.get(key)!;
-    let out: PsBlock[] = [];
-    if (L <= -2 && concept === "all") out = [{ node: null, isPr: true, rows: psRowsOf(pr.pseudocode || ""), code: false, path: null, label: null }];
-    else if (L <= -1) {
-      // A concept without pseudocode shows its services; a concept that is no service's main concept shows only its own.
-      const one = concept !== "all" ? psConceptBlock(concept) : null;
-      if (one) out = [one];
-      else if (concept !== "all") out = psRoots(concept).flatMap((r) => psBlocksFor(r, 0, concept));
-      else {
-        const done = new Set<string>();
-        for (const c of model.concepts) {
-          if (c.id === "all") continue;
-          const b = psConceptBlock(c.id);
-          const cn = model.conceptNodes.find((x) => x.concept === c.id);
-          if (b) out.push(b);
-          else if (cn) out.push(...psKids(cn, "all").flatMap((r) => psBlocksFor(r, 0, "all")));
-          if (cn) done.add(cn.id);
-        }
-        for (const cn of model.conceptNodes) if (!done.has(cn.id)) out.push(...psKids(cn, "all").flatMap((r) => psBlocksFor(r, 0, "all")));
-      }
-    } else out = psRoots(concept).flatMap((r) => psBlocksFor(r, L, concept));
-    psCache.set(key, out);
-    return out;
-  }
-  // Tooling dotfiles and root/package config files that agents sometimes classify as `kind: "file"` inside a new library.
-  const PS_CONFIG_PATH = /(?:^|\/)(?:\.[^/]+|[^/]+\.config\.[cm]?[jt]s|tsconfig(?:\.[^/]+)?\.json|package\.json|Dockerfile(?:\.[^/]+)?|Makefile)$/i;
-  /** Scope badge for a concept block when every changed file matching it is non-runtime or in an unwired new library. */
-  function psConceptTag(cid: string): { text: string; warn: boolean } | null {
-    const files = [...model.nodes.values()].filter((n) => n.level === 2 && !n.synthetic && n.status !== "unchanged" && model.nodeMatches(n, cid));
-    if (!files.length) return null;
-    let hasLiveCode = false;
-    let hasUnwiredCode = false;
-    let hasTests = false;
-    let hasConfig = false;
-    let hasDocs = false;
-    let hasInfra = false;
-    for (const f of files) {
-      const root = serviceOf(f);
-      const ru = root ? model.nodeUsage(root.id) : null;
-      if (f.kind === "test-file") hasTests = true;
-      else if (f.kind === "config") hasConfig = true;
-      else if (f.kind === "doc") hasDocs = true;
-      else if (root?.kind === "infra") hasInfra = true;
-      else if (ru?.unwired) {
-        if (f.path && PS_CONFIG_PATH.test(f.path)) hasConfig = true;
-        else hasUnwiredCode = true;
-      } else hasLiveCode = true;
-    }
-    if (hasLiveCode) return null;
-    if (hasUnwiredCode) return { text: "new library · no runtime callers", warn: true };
-    const parts: string[] = [];
-    if (hasTests) parts.push("tests");
-    if (hasConfig) parts.push("config");
-    if (hasInfra) parts.push("build");
-    if (hasDocs) parts.push("docs");
-    return parts.length ? { text: `${parts.join(" & ")} only`, warn: false } : null;
-  }
   /** Header on the whole-PR pseudocode card: a non-runtime callout when no existing runtime paths changed, plus a
    *  compact scope strip of every changed top-level box and its role/callers. */
   function psPrHeaderHtml(): string {
-    const impact = model.prImpact();
+    const impact = describePr(model.scope.pr(), labelOf);
     const roots = psRoots("all");
     let out = "";
     if (impact.headline) {
@@ -5646,22 +4201,25 @@ const MODE_BY_KEY: Record<string, Mode> = {
     if (roots.length) {
       const pills = roots
         .map((r) => {
-          const u = model.nodeUsage(r.id);
-          const note = u.unwired
-            ? "new library · no runtime callers"
-            : u.scopeTag
-              ? u.scopeTag
+          const sc = model.scope.box(r.id);
+          const tag = scopeTag(sc);
+          const used = usageTag(sc, labelOf);
+          const detail = usageDetail(sc, labelOf);
+          const note = sc.unwired
+            ? UNWIRED_TAG
+            : tag
+              ? tag
               : r.status === "added"
-                ? u.usageTag
-                  ? `new ${kindLabel(r.kind)} · ${u.usageTag}`
+                ? used
+                  ? `new ${kindLabel(r.kind)} · ${used}`
                   : `new ${kindLabel(r.kind)}`
-                : u.usageTag || P.fmtLines(r.linesTotal);
+                : used || P.fmtLines(r.linesTotal);
           const tipParts = [`${ST[r.status].label} ${kindLabel(r.kind)}`];
           const fl = P.fmtLines(r.linesTotal);
           if (fl) tipParts.push(fl);
-          if (u.usageDetail) tipParts.push(u.usageDetail);
-          else if (u.scopeTag) tipParts.push(u.scopeTag);
-          return `<span class="ps-pill st-${r.status}${u.unwired ? " warn" : ""}" title="${esc(tipParts.join(" · "))}"><span class="psb-st">${glyph(r.status)}</span><b>${esc(r.label)}</b>${note ? `<em>${esc(note)}</em>` : ""}</span>`;
+          if (detail) tipParts.push(detail);
+          else if (tag) tipParts.push(tag);
+          return `<span class="ps-pill st-${r.status}${sc.unwired ? " warn" : ""}" title="${esc(tipParts.join(" · "))}"><span class="psb-st">${glyph(r.status)}</span><b>${esc(r.label)}</b>${note ? `<em>${esc(note)}</em>` : ""}</span>`;
         })
         .join("");
       out += `<div class="psb-scope">${pills}</div>`;
@@ -5674,20 +4232,23 @@ const MODE_BY_KEY: Record<string, Mode> = {
     if (b.label.text !== undefined) {
       const n = b.node ? model.node(b.node) : undefined;
       if (n && !n.synthetic && n.level <= 1) {
-        const u = model.nodeUsage(n.id);
+        const sc = model.scope.box(n.id);
+        const tag = scopeTag(sc);
         const parentRoot = n.level === 1 ? serviceOf(n) : null;
-        const rootU = parentRoot ? model.nodeUsage(parentRoot.id) : null;
+        const rootSc = parentRoot ? model.scope.box(parentRoot.id) : null;
         const tags: string[] = [];
         if (n.level === 0) {
-          if (u.unwired) tags.push(`<span class="psb-tag warn" title="${esc(u.usageDetail ?? "")}">new library · no runtime callers</span>`);
+          const used = usageTag(sc, labelOf);
+          const detail = usageDetail(sc, labelOf) ?? "";
+          if (sc.unwired) tags.push(`<span class="psb-tag warn" title="${esc(detail)}">${UNWIRED_TAG}</span>`);
           else {
             if (n.status === "added" && n.kind === "library") tags.push(`<span class="psb-tag">new library</span>`);
-            if (u.usageTag) tags.push(`<span class="psb-tag" title="${esc(u.usageDetail ?? "")}">${esc(u.usageTag)}</span>`);
-            if (u.scopeTag) tags.push(`<span class="psb-tag muted">${esc(u.scopeTag)}</span>`);
+            if (used) tags.push(`<span class="psb-tag" title="${esc(detail)}">${esc(used)}</span>`);
+            if (tag) tags.push(`<span class="psb-tag muted">${esc(tag)}</span>`);
           }
         } else {
-          if (u.scopeTag) tags.push(`<span class="psb-tag muted">${esc(u.scopeTag)}</span>`);
-          else if (rootU?.unwired) tags.push(`<span class="psb-tag warn" title="${esc(rootU.usageDetail ?? "")}">no runtime callers</span>`);
+          if (tag) tags.push(`<span class="psb-tag muted">${esc(tag)}</span>`);
+          else if (rootSc?.unwired) tags.push(`<span class="psb-tag warn" title="${esc(usageDetail(rootSc, labelOf) ?? "")}">no runtime callers</span>`);
         }
         const fl = P.fmtLines(n.linesTotal);
         const parentHtml = parentRoot ? `<span class="psb-parent">${esc(parentRoot.label)}<span class="sep">›</span></span>` : "";
@@ -5695,7 +4256,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
         return `<div class="psb-h"><span class="psb-st st-${n.status}" title="${esc(`${ST[n.status].label} ${kindLabel(n.kind)}`)}">${glyph(n.status)}</span>${parentHtml}<span class="psb-t">${esc(b.label.text)}</span>${meta}</div>`;
       }
       if (b.concept) {
-        const tag = psConceptTag(b.concept);
+        const tag = conceptTag(model.scope.concept(b.concept));
         const meta = tag ? `<span class="psb-meta"><span class="psb-tag${tag.warn ? " warn" : " muted"}">${esc(tag.text)}</span></span>` : "";
         return `<div class="psb-h"><span class="psb-t">${esc(b.label.text)}</span>${meta}</div>`;
       }
@@ -5885,7 +4446,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
         .map((x) => CHF.get(x))
         .filter((f): f is AnalyzedFile => Boolean(f))
         .sort((a, b) => b.novel - a.novel || a.path.localeCompare(b.path));
-      const units = new Set(members.map((f) => f.pkg ?? f.area));
+      const units = new Set(members.map((f) => f.unit));
       const st = stackFor(p.id);
       return `<article class="pcard" id="pat-${esc(p.id)}" style="--pc:${p.color}">
         <header class="ph"><div class="pnum"><b>${p.files.length}</b><span>files</span></div><div>
@@ -5894,7 +4455,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
         <p>${esc(p.summary)}</p>
         <div class="psample">${p.sample.map(([s, l, n]) => `<div><span class="n">${n}×</span><span class="${s === "-" ? "m" : "p"}">${esc(s)} ${esc(l)}</span></div>`).join("")}</div>
         <div class="pinst">${members
-          .map((f) => `<button type="button" class="dchip${f.novel ? " var" : ""}" data-open="file:${esc(f.path)}" data-tip="${esc(f.path)}${f.novel ? `\n${f.novel} one-off lines` : ""}">${esc(unitLabel(f.pkg ?? f.area ?? ""))} · ${esc(baseName(f.path))}${f.novel ? ` <b>+${f.novel}</b>` : ""}</button>`)
+          .map((f) => `<button type="button" class="dchip${f.novel ? " var" : ""}" data-open="file:${esc(f.path)}" data-tip="${esc(f.path)}${f.novel ? `\n${f.novel} one-off lines` : ""}">${esc(unitLabel(f.unit))} · ${esc(baseName(f.path))}${f.novel ? ` <b>+${f.novel}</b>` : ""}</button>`)
           .join("")}</div>
         ${st ? `<button type="button" class="linkbtn pmap" data-stackon="${esc(st.id)}">Show as one box on the map →</button>` : ""}</article>`;
     };
@@ -5910,7 +4471,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
           .map((p, i) => {
             const b = CHF.get(p.before)!;
             const after = sumOf(p.after, (x) => (CHF.get(x) ? CHF.get(x)!.novel : 0));
-            return `<button type="button" class="drow" data-open="pair:${i}"><span><b>${esc(unitLabel(b.pkg ?? b.area ?? ""))}</b><small>${esc(baseName(p.before))} → ${p.after.map(baseName).map(esc).join(", ")}</small></span><span class="cnt">${b.novel} → ${after}</span></button>`;
+            return `<button type="button" class="drow" data-open="pair:${i}"><span><b>${esc(unitLabel(b.unit))}</b><small>${esc(baseName(p.before))} → ${p.after.map(baseName).map(esc).join(", ")}</small></span><span class="cnt">${b.novel} → ${after}</span></button>`;
           })
           .join("")}</div></div>` : ""}</div></div>`;
     document.body.dataset.boxes = String(pats.length + CH.pairs.length);
@@ -6018,7 +4579,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
         const key = g.dataset.flow || "";
         if (key.startsWith("unit:")) {
           const id = key.slice(5);
-          openFileList(unitLabel(id), CH.files.filter((f) => (f.pkg ?? f.area ?? "(other)") === id).map((f) => f.path), id);
+          openFileList(unitLabel(id), CH.files.filter((f) => f.unit === id).map((f) => f.path), id);
           return;
         }
         const tool = key.slice(5);
@@ -6118,10 +4679,9 @@ const MODE_BY_KEY: Record<string, Mode> = {
     for (let l = floor; l <= model.maxLevel; l++) {
       const st: LayoutQuery = { ...S, mode: "map", level: l };
       if (l > floor) {
-        const proj = projectMap(st);
         let area = 0;
-        for (const id of proj.visible) if (!proj.isContainer.has(id)) {
-          const d = cardDims(model.node(id)!);
+        for (const n of mapView(st).leaves) {
+          const d = cardDims(n);
           area += d.w * d.h;
         }
         if (area / Math.max(0.05, fill) > room) break;
@@ -6135,7 +4695,7 @@ const MODE_BY_KEY: Record<string, Mode> = {
   }
   /** Can this level of a mode be laid out in the background without holding the main thread for long? */
   function warmable(st: LayoutQuery): boolean {
-    if (st.mode === "map") return mapCost(projectMap(st)) <= WARM_MAP_BUDGET;
+    if (st.mode === "map") return mapCost(mapView(st)) <= WARM_MAP_BUDGET;
     return true;
   }
   let warmSeq = 0;

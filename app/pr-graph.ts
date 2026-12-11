@@ -107,7 +107,7 @@ export interface PatternMatch {
 }
 
 export interface Pattern {
-  id: string; // kebab-case, unique
+  id: string; // kebab-case, unique, not "t" or "n" (the page's tags for punctuation and one-off lines)
   label?: string; // ≤ 32 chars, for chips and stack boxes, e.g. "vite.program config"; defaults to name
   name: string; // what the edit is, e.g. "require.main === module → process.argv[1] === __filename"
   verdict: Verdict; // mechanical: skim it · check-once: check one instance and the shared cause · port: compare deleted logic with its replacement

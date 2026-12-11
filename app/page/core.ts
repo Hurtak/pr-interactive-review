@@ -4,13 +4,16 @@
  *   const view = model.view({ level: 2, concept: "database" });
  *   view.leaves / view.containers / view.edges / view.state.get(id)
  *   model.view({ level: 2, stacked: true })   // repeated files replaced by their stack boxes (needs change analysis)
+ *   model.view({ level: 2, concept: "database", hideOthers: true })  // only the lens's boxes and their context
  *   model.view({ level: -1 })                 // Concepts: one box per concept holding the services whose primary
  *                                             // concept it is (the level every view shows above Services)
  *
  * The data contract is app/pr-graph.ts and SKILL.md.
  */
+import { unitOf } from "../lib/change-rules.ts";
 import type { ChangeAnalysis } from "../lib/change-types.ts";
 import { PR_STATES, STATUSES, type Concept, type EdgeKind, type LineCounts, type PrGraph, type PrState, type Status } from "../pr-graph.ts";
+import { createScope, type RuntimeScope } from "./scope.ts";
 
 export interface StatusMeta {
   id: Status;
@@ -123,38 +126,13 @@ export interface AggregatedEdge {
 
 export type MatchState = "match" | "context" | "none";
 
-export interface ChangedFileMix {
-  code: number;
-  tests: number;
-  config: number;
-  docs: number;
-}
-
-export interface NodeUsage {
-  files: ChangedFileMix;
-  scopeTag: string | null;
-  runtimeCallers: string[];
-  unwiredCallers: string[];
-  testCallers: string[];
-  buildCallers: string[];
-  docCallers: string[];
-  unwired: boolean;
-  usageTag: string | null;
-  usageDetail: string | null;
-}
-
-export interface PrImpact {
-  kind: "runtime" | "unwired-library" | "non-runtime";
-  headline: string | null;
-  detail: string | null;
-  unwiredLibraries: ModelNode[];
-}
-
 export interface ViewOptions {
   level?: number;
   concept?: string;
   includeContext?: boolean;
   stacked?: boolean;
+  /** Under a concept lens, drop the boxes outside it (state "none"); containers left without boxes become boxes. */
+  hideOthers?: boolean;
 }
 
 export interface ViewProjection {
@@ -162,13 +140,23 @@ export interface ViewProjection {
   concept: string;
   includeContext: boolean;
   stacked: boolean;
+  /** Whether boxes outside the lens were dropped (hideOthers under a concept other than "all"). */
+  hideOthers: boolean;
+  /** Visible nodes without visible children (the boxes of a flat diagram). */
   leaves: ModelNode[];
+  /** Visible nodes with visible children (the frames of a nested diagram). */
   containers: ModelNode[];
   nodes: ModelNode[];
   edges: AggregatedEdge[];
   visible: Set<string>;
   isContainer: Set<string>;
+  /** The nesting: each container's visible children, in data order. */
+  kids: Map<string, string[]>;
+  /** Visible nodes with no visible ancestor, in data order. */
+  roots: string[];
   state: Map<string, MatchState>;
+  /** The visible box that stands for a node: itself, else (with repeats stacked) its stack, else its nearest visible
+   *  ancestor; null when none is visible. */
   rep: (id: string) => string | null;
   stats: StatusCounts;
 }
@@ -198,15 +186,8 @@ export interface PrModel {
   edgeMatches: (e: ModelEdge, concept: string) => boolean;
   view: (opts?: ViewOptions) => ViewProjection;
   neighbors: (v: ViewProjection, id: string) => AggregatedEdge[];
-  nodeUsage: (id: string) => NodeUsage;
-  prImpact: () => PrImpact;
-}
-
-export interface HashStateRead {
-  detail: number | null;
-  concept: string | null;
-  selected: string | null;
-  raw: Record<string, string>;
+  /** Runtime reachability and scope (app/page/scope.ts). */
+  scope: RuntimeScope;
 }
 
 export const STATUS: Record<Status, StatusMeta> = {
@@ -258,7 +239,9 @@ export function loadChanges(elementId = "pr-changes"): ChangeAnalysis | null {
   if (!el) return null;
   try {
     const c = JSON.parse(el.textContent ?? "null") as ChangeAnalysis | null;
-    return c && typeof c === "object" && Array.isArray(c.files) ? c : null;
+    if (!c || typeof c !== "object" || !Array.isArray(c.files)) return null;
+    for (const f of c.files) f.unit ??= unitOf(f); // an analysis saved before files carried their group (tests/cases)
+    return c;
   } catch {
     return null;
   }
@@ -709,39 +692,42 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
   /**
    * Project the hierarchy to a detail level and a concept lens.
    * - leaves: visible nodes without visible children (the boxes of a flat diagram)
-   * - containers: visible nodes with visible children (the frames of a nested diagram)
+   * - containers: visible nodes with visible children (the frames of a nested diagram), with kids and roots
    * - edges: original edges lifted to their nearest visible endpoints and merged
    * - state: id -> "match" | "context" | "none" for every visible node
    * Options: includeContext=false drops unchanged nodes and every edge with an unchanged endpoint, so a hidden
-   * context node never reaches the picture through an edge lifted onto its changed parent.
+   * context node never reaches the picture through an edge lifted onto its changed parent. hideOthers (under a lens)
+   * then drops the boxes in state "none" and the connections that touch them; what stays keeps its state.
    */
-  function view({ level, concept = "all", includeContext = true, stacked = false }: ViewOptions = {}): ViewProjection {
+  function view({ level, concept = "all", includeContext = true, stacked = false, hideOthers = false }: ViewOptions = {}): ViewProjection {
     const L = Math.max(minLevel, Math.min(maxLevel, level ?? maxLevel));
     const useStacks = !!(stacked && stackGroup) && L >= 0;
-    const leaves: ModelNode[] = [];
-    const containers: ModelNode[] = [];
+    const hide = hideOthers && concept !== "all";
+    const walked: ModelNode[] = [];
     const visible = new Set<string>();
     function walk(n: ModelNode): void {
       if (n.level > L) return;
       if (useStacks && (memberStack.has(n.id) || n.allStacked)) return;
       if (!includeContext && !n.changedDeep) return;
       visible.add(n.id);
-      const kids = n.children.filter((c) => c.level <= L && (includeContext || c.changedDeep));
-      if (kids.length) {
-        containers.push(n);
-        kids.forEach(walk);
-      } else leaves.push(n);
+      walked.push(n);
+      n.children.filter((c) => c.level <= L && (includeContext || c.changedDeep)).forEach(walk);
     }
     (L < 0 ? conceptNodes : useStacks && stackGroup ? [...roots, stackGroup] : roots).slice().sort(byOrder).forEach(walk);
 
-    function rep(id: string): string | null {
-      let n = nodes.get(id) ?? null;
-      const s = useStacks && n ? stackOf(n.id) : null;
-      if (s) n = nodes.get(s) ?? null;
-      // A top-level node climbs on to its concept (visible only at the Concepts level).
-      while (n && !visible.has(n.id)) n = n.parent ? nodes.get(n.parent) ?? null : n.conceptNode ? nodes.get(n.conceptNode) ?? null : null;
-      return n ? n.id : null;
-    }
+    /** The box among `shown` that stands for a node (see ViewProjection.rep). A stacked file's stack is not among its
+     *  ancestors, so it is tried first; concepts are every node's top ancestors. */
+    const repIn = (shown: Set<string>, id: string): string | null => {
+      const climb = (x: string | null): string | null => {
+        let n = x ? nodes.get(x) ?? null : null;
+        while (n && !shown.has(n.id)) n = n.parent ? nodes.get(n.parent) ?? null : n.conceptNode ? nodes.get(n.conceptNode) ?? null : null;
+        return n ? n.id : null;
+      };
+      if (!nodes.has(id)) return null;
+      const s = useStacks ? stackOf(id) : null;
+      return (s && climb(s)) || climb(id);
+    };
+    const rep = (id: string): string | null => repIn(visible, id); // hideOthers below narrows `visible` in place
 
     const agg = new Map<string, AggregatedEdge>();
     for (const e of edges) {
@@ -768,7 +754,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
       for (const c of e.concepts) if (!a.concepts.includes(c)) a.concepts.push(c);
       if (edgeMatches(e, concept)) a.matched = true;
     }
-    const aggEdges = [...agg.values()];
+    let aggEdges = [...agg.values()];
     for (const a of aggEdges) {
       a.status = combineStatus(a.edges.map((e) => e.status));
       a.count = a.edges.length;
@@ -790,18 +776,48 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
       for (const anc of nodes.get(id)!.ancestors) if (state.get(anc) === "none") state.set(anc, "context");
     }
 
-    const isContainer = new Set(containers.map((n) => n.id));
+    // Hide others: only the lens's boxes and their context stay, with the connections among them.
+    let shownNodes = walked;
+    if (hide) {
+      shownNodes = walked.filter((n) => state.get(n.id) !== "none");
+      for (const n of walked) if (state.get(n.id) === "none") {
+        visible.delete(n.id);
+        state.delete(n.id);
+      }
+      aggEdges = aggEdges.filter((e) => visible.has(e.from) && visible.has(e.to));
+    }
+
+    // The nesting: each visible node under its nearest visible ancestor (a stack's is the stack group).
+    const kids = new Map<string, string[]>();
+    const top: string[] = [];
+    const sorted = shownNodes.slice().sort(byOrder);
+    for (const n of sorted) {
+      let p: string | null = null;
+      for (let i = n.ancestors.length - 1; i >= 0 && !p; i--) if (visible.has(n.ancestors[i])) p = n.ancestors[i];
+      if (!p) top.push(n.id);
+      else {
+        let list = kids.get(p);
+        if (!list) kids.set(p, (list = []));
+        list.push(n.id);
+      }
+    }
+    const containers = shownNodes.filter((n) => kids.has(n.id));
+    const leaves = shownNodes.filter((n) => !kids.has(n.id));
+
     return {
       level: L,
       concept,
       includeContext,
       stacked: useStacks,
+      hideOthers: hide,
       leaves,
       containers,
-      nodes: [...containers, ...leaves].sort(byOrder),
+      nodes: sorted,
       edges: aggEdges,
       visible,
-      isContainer,
+      isContainer: new Set(kids.keys()),
+      kids,
+      roots: top,
       state,
       rep,
       stats: viewStats(leaves),
@@ -819,219 +835,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     return v.edges.filter((e) => e.from === id || e.to === id);
   }
 
-  // ---------- reachability & scope: who calls each level-0 box, and whether the PR changes live runtime paths ----------
-  const rootOfNode = (id: string): ModelNode | null => {
-    const n = nodes.get(id);
-    if (!n) return null;
-    if (n.level === 0 && !n.synthetic) return n;
-    for (const a of n.ancestors) {
-      const anc = nodes.get(a);
-      if (anc && anc.level === 0 && !anc.synthetic) return anc;
-    }
-    return null;
-  };
-  const fileOfNode = (id: string): ModelNode | null => {
-    const n = nodes.get(id);
-    if (!n) return null;
-    if (n.level === 2 && !n.synthetic) return n;
-    for (let i = n.ancestors.length - 1; i >= 0; i--) {
-      const anc = nodes.get(n.ancestors[i]);
-      if (anc && anc.level === 2 && !anc.synthetic) return anc;
-    }
-    return null;
-  };
-  const joinAnd = (xs: string[]): string => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
-  const onlyBucketLabel = (mix: ChangedFileMix): string | null => {
-    const parts: string[] = [];
-    if (mix.tests) parts.push("tests");
-    if (mix.config) parts.push("config");
-    if (mix.docs) parts.push("docs");
-    return parts.length ? `${parts.join(" & ")} only` : null;
-  };
-
-  interface RootCallerIds {
-    runtime: Set<string>;
-    tests: Set<string>;
-    build: Set<string>;
-    docs: Set<string>;
-  }
-  const rootCallers = new Map<string, RootCallerIds>();
-  for (const r of roots) {
-    const c: RootCallerIds = { runtime: new Set(), tests: new Set(), build: new Set(), docs: new Set() };
-    for (const e of edges) {
-      if (e.status === "removed") continue;
-      if (!isDescendantOrSelf(e.to, r.id) || isDescendantOrSelf(e.from, r.id)) continue;
-      const src = nodes.get(e.from);
-      const srcFile = fileOfNode(e.from);
-      const srcRoot = rootOfNode(e.from);
-      const key = srcRoot ? srcRoot.id : e.from;
-      const isTest = e.kind === "tests" || src?.kind === "test" || srcFile?.kind === "test-file";
-      const isDoc = src?.kind === "doc" || srcFile?.kind === "doc";
-      const isBuild =
-        e.kind === "configures" ||
-        e.kind === "deploys" ||
-        src?.kind === "config" ||
-        src?.kind === "infra" ||
-        srcFile?.kind === "config" ||
-        srcRoot?.kind === "infra";
-      if (isTest) c.tests.add(key);
-      else if (isDoc) c.docs.add(key);
-      else if (isBuild) c.build.add(key);
-      else c.runtime.add(key);
-    }
-    rootCallers.set(r.id, c);
-  }
-
-  // Transitive runtime reachability: a newly added library is live only if a live app/service/existing library calls it.
-  const liveRoots = new Set<string>();
-  for (const r of roots) {
-    if (r.kind !== "infra" && !(r.kind === "library" && r.status === "added")) liveRoots.add(r.id);
-  }
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const r of roots) {
-      if (liveRoots.has(r.id) || r.kind !== "library") continue;
-      const rc = rootCallers.get(r.id);
-      if (rc && [...rc.runtime].some((cid) => liveRoots.has(cid))) {
-        liveRoots.add(r.id);
-        grew = true;
-      }
-    }
-  }
-
-  const labelForId = (id: string): string => nodes.get(id)?.label ?? id;
-  const usageCache = new Map<string, NodeUsage>();
-  function nodeUsage(id: string): NodeUsage {
-    const cached = usageCache.get(id);
-    if (cached) return cached;
-    const n = nodes.get(id);
-    const mix: ChangedFileMix = { code: 0, tests: 0, config: 0, docs: 0 };
-    if (n && !n.synthetic) {
-      const list = n.level === 2 ? [n] : descendants(n.id).filter((d) => d.level === 2 && !d.synthetic);
-      for (const f of list) {
-        if (f.status === "unchanged") continue;
-        if (f.kind === "test-file") mix.tests++;
-        else if (f.kind === "config") mix.config++;
-        else if (f.kind === "doc") mix.docs++;
-        else mix.code++;
-      }
-    }
-    const r = n ? rootOfNode(n.id) : null;
-    let scopeTag: string | null = null;
-    if (n && !n.synthetic && n.level <= 1) {
-      if (r?.kind === "infra") scopeTag = mix.code === 0 ? onlyBucketLabel(mix) ?? "infra" : "infra / build";
-      else if (mix.code === 0 && mix.tests + mix.config + mix.docs > 0) scopeTag = onlyBucketLabel(mix);
-    }
-
-    let runtimeCallers: string[] = [];
-    let unwiredCallers: string[] = [];
-    let testCallers: string[] = [];
-    let buildCallers: string[] = [];
-    let docCallers: string[] = [];
-    let unwired = false;
-    let usageTag: string | null = null;
-    let usageDetail: string | null = null;
-
-    if (n && n.level === 0 && !n.synthetic) {
-      const rc = rootCallers.get(n.id);
-      if (rc) {
-        runtimeCallers = [...rc.runtime].filter((cid) => liveRoots.has(cid)).map(labelForId);
-        unwiredCallers = [...rc.runtime].filter((cid) => !liveRoots.has(cid)).map(labelForId);
-        testCallers = [...rc.tests].map(labelForId);
-        buildCallers = [...rc.build].map(labelForId);
-        docCallers = [...rc.docs].map(labelForId);
-        if (n.kind === "library" && n.status === "added" && !liveRoots.has(n.id)) {
-          unwired = true;
-          const parts: string[] = [];
-          if (unwiredCallers.length) parts.push(`unwired library (${unwiredCallers.join(", ")})`);
-          if (testCallers.length) parts.push(`tests (${testCallers.join(", ")})`);
-          if (buildCallers.length) parts.push(`build/config (${buildCallers.join(", ")})`);
-          if (docCallers.length) parts.push(`docs (${docCallers.join(", ")})`);
-          usageTag = "no runtime callers";
-          usageDetail = parts.length ? `Referenced only by ${joinAnd(parts)}.` : "Not referenced anywhere outside this library.";
-        } else if (n.kind === "library") {
-          if (runtimeCallers.length) {
-            usageTag = runtimeCallers.length <= 2 ? `used by ${runtimeCallers.join(", ")}` : `used by ${runtimeCallers.length} areas`;
-            usageDetail = `Runtime callers: ${runtimeCallers.join(", ")}.`;
-          }
-        }
-      }
-    }
-
-    const res: NodeUsage = { files: mix, scopeTag, runtimeCallers, unwiredCallers, testCallers, buildCallers, docCallers, unwired, usageTag, usageDetail };
-    usageCache.set(id, res);
-    return res;
-  }
-
-  let impactCache: PrImpact | null = null;
-  function prImpact(): PrImpact {
-    if (impactCache) return impactCache;
-    const changedRoots = roots.filter((r) => r.changedDeep);
-    let totalChangedFiles = 0;
-    const unwiredLibraries: ModelNode[] = [];
-    const changedRuntimeRoots: ModelNode[] = [];
-    const wiredLibraries: ModelNode[] = [];
-    for (const r of changedRoots) {
-      const u = nodeUsage(r.id);
-      const rootFiles = u.files.code + u.files.tests + u.files.config + u.files.docs;
-      totalChangedFiles += rootFiles;
-      if (u.unwired) unwiredLibraries.push(r);
-      else if (r.kind === "library") {
-        if (u.files.code > 0) wiredLibraries.push(r);
-      } else if (r.kind !== "infra" && (u.files.code > 0 || rootFiles === 0)) {
-        // Count changed code files, as well as file-less runtime roots (e.g. modified database/storage/queue boxes).
-        changedRuntimeRoots.push(r);
-      }
-    }
-    if (totalChangedFiles === 0 && changedRuntimeRoots.length === 0 && unwiredLibraries.length === 0) {
-      impactCache = { kind: "runtime", headline: null, detail: null, unwiredLibraries: [] };
-      return impactCache;
-    }
-    if (unwiredLibraries.length > 0 && changedRuntimeRoots.length === 0 && wiredLibraries.length === 0) {
-      const libNames = joinAnd(unwiredLibraries.map((r) => r.label));
-      const allTests = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).testCallers))];
-      const allBuild = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).buildCallers))];
-      const allDocs = [...new Set(unwiredLibraries.flatMap((r) => nodeUsage(r.id).docCallers))];
-      const refs: string[] = [];
-      if (allTests.length) refs.push(`tests (${allTests.join(", ")})`);
-      if (allBuild.length) refs.push(`build/config (${allBuild.join(", ")})`);
-      if (allDocs.length) refs.push(`docs (${allDocs.join(", ")})`);
-      const refSentence = refs.length ? `referenced only by ${joinAnd(refs)}` : "not referenced anywhere else in the repo";
-      const noun = unwiredLibraries.length === 1 ? "new library" : "new libraries";
-      impactCache = {
-        kind: "unwired-library",
-        headline: "No existing runtime paths changed",
-        detail: `Adds ${noun} ${libNames} with no runtime callers; ${refSentence}.`,
-        unwiredLibraries,
-      };
-      return impactCache;
-    }
-    if (changedRuntimeRoots.length === 0 && wiredLibraries.length === 0 && unwiredLibraries.length === 0) {
-      const kinds: string[] = [];
-      const anyTests = changedRoots.some((r) => nodeUsage(r.id).files.tests > 0);
-      const anyConfig = changedRoots.some((r) => nodeUsage(r.id).files.config > 0);
-      const anyDocs = changedRoots.some((r) => nodeUsage(r.id).files.docs > 0);
-      const anyInfra = changedRoots.some((r) => {
-        if (r.kind !== "infra") return false;
-        const f = nodeUsage(r.id).files;
-        return f.code > 0 || f.tests + f.config + f.docs === 0;
-      });
-      if (anyTests) kinds.push("tests");
-      if (anyConfig) kinds.push("config");
-      if (anyDocs) kinds.push("docs");
-      if (anyInfra) kinds.push("infra/build");
-      impactCache = {
-        kind: "non-runtime",
-        headline: "No runtime code changed",
-        detail: kinds.length ? `Only ${joinAnd(kinds)} changed in this PR.` : "No production source files changed in this PR.",
-        unwiredLibraries: [],
-      };
-      return impactCache;
-    }
-    impactCache = { kind: "runtime", headline: null, detail: null, unwiredLibraries };
-    return impactCache;
-  }
+  const scope = createScope({ nodes, roots, edges });
 
   const totals = { nodes: emptyCounts(), files: emptyCounts() };
   for (const n of nodes.values()) {
@@ -1065,38 +869,9 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     edgeMatches,
     view,
     neighbors,
-    nodeUsage,
-    prImpact,
+    scope,
   };
 }
-
-// ---------- URL hash state (detail, concept, selection), so a link reopens the same view ----------
-// d = detail level, c = concept id, s = selected node id; variants may add their own keys.
-export const hashState = {
-  read(): HashStateRead {
-    const p = new URLSearchParams(location.hash.slice(1));
-    const out: Record<string, string> = {};
-    for (const [k, v] of p) out[k] = v;
-    return {
-      detail: p.has("d") ? Number(p.get("d")) : null,
-      concept: p.get("c"),
-      selected: p.get("s"),
-      raw: out,
-    };
-  },
-  write(partial: Record<string, string | number | null | undefined>): void {
-    const p = new URLSearchParams(location.hash.slice(1));
-    const map: Record<string, string> = { detail: "d", concept: "c", selected: "s" };
-    for (const [k, v] of Object.entries(partial)) {
-      const key = map[k] || k;
-      if (v === null || v === undefined || v === "") p.delete(key);
-      else p.set(key, String(v));
-    }
-    const next = p.toString();
-    history.replaceState(null, "", next ? `#${next}` : location.pathname + location.search);
-    window.dispatchEvent(new CustomEvent("prg:hash"));
-  },
-};
 
 // ---------- small helpers ----------
 const HTML_ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -1194,7 +969,6 @@ export const PRG = {
   loadData,
   createModel,
   combineStatus,
-  hashState,
   loadChanges,
   esc,
   fmtLines,

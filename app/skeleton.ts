@@ -5,7 +5,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { buildSkeleton, loadPr } from "./graph-kit.ts";
+import { buildSkeleton } from "./graph-kit.ts";
+import { loadWork } from "./lib/snapshot.ts";
 import type { Node, Status } from "./pr-graph.ts";
 
 const { positionals } = parseArgs({ allowPositionals: true, strict: true, options: {} });
@@ -14,7 +15,7 @@ if (positionals.length !== 1) {
   process.exit(2);
 }
 const W = positionals[0];
-const { pr, diff } = loadPr(W);
+const { pr, diff } = loadWork(W);
 const sk = buildSkeleton(pr, diff);
 writeFileSync(join(W, "skeleton.json"), JSON.stringify(sk, null, 2) + "\n");
 

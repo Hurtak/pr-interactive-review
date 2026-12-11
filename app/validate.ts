@@ -11,12 +11,14 @@
 // Exits 1 on errors. Warnings are printed; the skill expects zero unless each one is explained.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { countedFiles, parseDiff, type PrSnapshot } from "./graph-kit.ts";
-import { lineHas, readAt } from "./lib/source.ts";
-import { createModel, type PrImpact } from "./page/core.ts";
+import { countedFiles, parseDiff } from "./graph-kit.ts";
+import { compileRegex, compileRule, RESERVED_TAGS, secretIn } from "./lib/change-rules.ts";
+import { diffRows, fitExcerpt, splitDiffLines } from "./lib/diff-hunks.ts";
+import { lineHas, loadWork, readAt, repoOf, statusOf, type WorkData } from "./lib/snapshot.ts";
+import { createModel } from "./page/core.ts";
+import { describePr, type PrScope } from "./page/scope.ts";
 import {
   EDGE_KINDS,
   FILE_KINDS,
@@ -46,19 +48,16 @@ const STANDARD_CONCEPT_SET = new Set<string>(STANDARD_CONCEPTS);
 const VERDICT_SET = new Set<string>(VERDICTS);
 const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 const SHA = /^[0-9a-f]{40}$/;
-const GH_STATUS: Record<string, Status> = { added: "added", copied: "added", removed: "removed" };
 
-export interface WorkData {
-  pr: PrSnapshot;
-  diff: string;
-}
+export type { WorkData };
 
 export interface ValidationReport {
   errors: string[];
   warnings: string[];
   checked: { files: number; excerpts: number; evidence: number } | null;
   stats?: { nodes: number; edges: number; levels: number[]; concepts: [string, number][] };
-  impact?: PrImpact;
+  /** Whether the PR changes live runtime code (app/page/scope.ts), worded as the page words it. */
+  impact?: PrScope & { headline: string | null; detail: string | null };
 }
 
 // Exhaustive key list helper so any field added to app/pr-graph.ts must be added to FIELDS (or tsc errors).
@@ -137,29 +136,6 @@ export function projectGraph(g: PrGraph): PrGraph {
     ...(Array.isArray(g.patterns) && g.patterns.length ? { patterns: g.patterns.map((p) => pick(p, "pattern") as unknown as Pattern) } : {}),
     ...(g.migration && typeof g.migration === "object" ? { migration: pick(g.migration, "migration") as unknown as Migration } : {}),
   };
-}
-
-const SECRET_PATTERNS: [RegExp, string][] = [
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, "an AWS access key"],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key"],
-  [/\bgh[pousr]_[A-Za-z0-9]{30,}/, "a GitHub token"],
-  [/\bgithub_pat_[A-Za-z0-9_]{30,}/, "a GitHub token"],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/, "a Slack token"],
-  [/\bsk-(?:ant-|proj-|live_|test_)?[A-Za-z0-9_-]{24,}/, "an API secret key"],
-  [/\bAIza[0-9A-Za-z_-]{35}\b/, "a Google API key"],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, "a JWT"],
-  [/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/"'`]+:[^\s@/"'`$]{3,}@/i, "a URL with a password"],
-];
-const ASSIGNED = /\b(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?key)\w*["']?\s*[:=]\s*["'`]([^"'`\s]{16,})["'`]/gi;
-
-export function secretIn(text: string): string | null {
-  for (const [re, what] of SECRET_PATTERNS) if (re.test(text)) return what;
-  for (const m of text.matchAll(ASSIGNED)) {
-    const v = m[1];
-    const looksLikeName = /^[A-Z0-9_]+$/.test(v) || /process\.env|\$\{|import\.meta|^[\w.-]+\.[a-z]{2,4}$/.test(v);
-    if (!looksLikeName && /[0-9]/.test(v) && /[A-Za-z]/.test(v)) return "a hard-coded secret value";
-  }
-  return null;
 }
 
 function scanStrings(value: unknown, where: string, out: string[]): void {
@@ -388,7 +364,7 @@ export function validateGraph(raw: unknown, work: WorkData | null = null): Valid
     for (const f of countedFiles(gh, work.diff)) {
       ghPaths.add(f.path);
       const n = fileByPath.get(f.path);
-      const want: Status = GH_STATUS[f.status] ?? "modified";
+      const want: Status = statusOf(f.status);
       if (!n) {
         errors.push(`changed file missing from the graph: ${f.path} (${f.status}, +${f.additions} −${f.deletions})`);
         continue;
@@ -421,20 +397,18 @@ export function validateGraph(raw: unknown, work: WorkData | null = null): Valid
         errors.push(`node ${n.id}: code excerpt but ${path ? `no diff for ${path}` : "no file ancestor to take it from"}`);
         continue;
       }
-      const have = new Set(d.lines);
-      const bad = n.code.split("\n").filter((l) => l !== "" && !l.startsWith("@@") && !l.startsWith("\\") && !have.has(l));
-      const ranges = excerptRanges(n.code);
-      const hits = ranges.map((r) => excerptMatches(d.lines, r).length);
-      if (bad.length) errors.push(`node ${n.id}: ${bad.length} code line(s) not in the diff of ${path}, e.g. ${JSON.stringify(bad[0].slice(0, 80))}`);
-      else if (hits.includes(0)) {
-        const r = ranges[hits.indexOf(0)];
+      const { missing, ranges } = fitExcerpt(diffRows(splitDiffLines(d.lines)), n.code);
+      const lost = ranges.find((r) => !r.hits.length);
+      const many = ranges.find((r) => r.hits.length > 1);
+      if (missing.length) errors.push(`node ${n.id}: ${missing.length} code line(s) not in the diff of ${path}, e.g. ${JSON.stringify(missing[0].slice(0, 80))}`);
+      else if (lost) {
+        const h = lost.range.header;
         errors.push(
-          `node ${n.id}: code lines ${r.header ? `under ${JSON.stringify(r.header.slice(0, 40))} ` : ""}are not consecutive lines of one hunk in the diff of ${path}; copy each range from the diff (excerpt() in graph-kit)`,
+          `node ${n.id}: code lines ${h ? `under ${JSON.stringify(h.slice(0, 40))} ` : ""}are not consecutive lines of one hunk in the diff of ${path}; copy each range from the diff (excerpt() in graph-kit)`,
         );
       } else {
-        const many = hits.find((h) => h > 1);
         if (many) {
-          warnings.push(`node ${n.id}: code matches ${many} places in the diff of ${path}; start it with its hunk's "@@" header so the page shows and numbers the right one`);
+          warnings.push(`node ${n.id}: code matches ${many.hits.length} places in the diff of ${path}; start it with its hunk's "@@" header so the page shows and numbers the right one`);
         }
         checked.excerpts++;
       }
@@ -445,9 +419,10 @@ export function validateGraph(raw: unknown, work: WorkData | null = null): Valid
       ...graph.edges.flatMap((e, i) => (e.evidence ?? []).map((ev): [Evidence, string] => [ev, `edge #${i} ${e.from} -> ${e.to}`])),
       ...graph.highlights.flatMap((h, i) => (h.evidence ?? []).map((ev): [Evidence, string] => [ev, `highlight #${i + 1}`])),
     ];
+    const repo = work.repo ?? repoOf(gh);
     for (const [ev, where] of all) {
       if (!ev?.path || !Number.isInteger(ev.line) || typeof ev.text !== "string") continue; // reported above
-      const src = readAt(gh, ev.side, ev.path);
+      const src = readAt(repo, gh, ev.side, ev.path);
       if (src === null) errors.push(`${where}: evidence file ${ev.path} does not exist at the ${ev.side} commit`);
       else if (!lineHas(src, ev.line, ev.text)) {
         errors.push(`${where}: "${ev.text.slice(0, 60)}" is not on or near line ${ev.line} of ${ev.path} at the ${ev.side} commit`);
@@ -456,24 +431,20 @@ export function validateGraph(raw: unknown, work: WorkData | null = null): Valid
   }
 
   const levels = [0, 1, 2, 3].map((l) => graph.nodes.filter((n) => n.level === l).length);
-  const impact = errors.length === 0 ? createModel(graph).prImpact() : undefined;
+  let impact: ValidationReport["impact"];
+  if (errors.length === 0) {
+    const model = createModel(graph);
+    const pr = model.scope.pr();
+    impact = { ...pr, ...describePr(pr, (id) => model.node(id)?.label ?? id) };
+  }
   return { errors, warnings, checked: work ? checked : null, stats: { nodes: graph.nodes.length, edges: graph.edges.length, levels, concepts: [...conceptUse] }, impact };
 }
-
-const compiles = (src: string): boolean => {
-  try {
-    new RegExp(src);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 /** Checks that a pattern compiles as a POSIX extended regular expression (`git grep -E`). Returns an error message or null. */
 function posixEreError(src: string): string | null {
   if (!src) return "pattern must not be empty";
   const r = spawnSync("grep", ["-E", src], { input: "", encoding: "utf8" });
-  if (r.error) return compiles(src) ? null : "invalid regular expression";
+  if (r.error) return compileRegex(src).re ? null : "invalid regular expression";
   // GNU grep can warn about unsupported syntax and exit 1, just as it does for a clean no-match.
   const diagnostic = r.stderr.trim().split("\n")[0];
   if (r.status === 2 || diagnostic) return diagnostic || "invalid POSIX ERE";
@@ -494,6 +465,7 @@ function checkChangeAnalysis(g: PrGraph, work: WorkData | null, errors: string[]
           return;
         }
         if (typeof p.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(p.id)) errors.push(`${where}: id must be kebab-case`);
+        else if (RESERVED_TAGS.has(p.id)) errors.push(`${where}: id "${p.id}" is reserved (the page tags punctuation and one-off lines with it)`);
         else if (ids.has(p.id)) errors.push(`${where}: duplicate id`);
         ids.add(p.id);
         if (typeof p.name !== "string" || !p.name.trim()) errors.push(`${where}: name missing`);
@@ -508,8 +480,7 @@ function checkChangeAnalysis(g: PrGraph, work: WorkData | null, errors: string[]
         if (!Array.isArray(match)) errors.push(`${where}: match must be an array`);
         else {
           match.forEach((m, j) => {
-            if (!m || typeof m.line !== "string" || !compiles(m.line)) errors.push(`${where}: match #${j + 1}.line must be a valid regular expression`);
-            if (m?.path !== undefined && (typeof m.path !== "string" || !compiles(m.path))) errors.push(`${where}: match #${j + 1}.path must be a valid regular expression`);
+            for (const x of compileRule(m).problems) errors.push(`${where}: match #${j + 1}.${x.field} must be a valid regular expression`);
           });
         }
         if (Array.isArray(files) && Array.isArray(match) && !files.length && !match.length) errors.push(`${where}: needs files or match`);
@@ -528,7 +499,7 @@ function checkChangeAnalysis(g: PrGraph, work: WorkData | null, errors: string[]
       else {
         list.forEach((t, i) => {
           if (!t || typeof t.tool !== "string" || !t.tool.trim()) errors.push(`migration.${side} #${i + 1}: tool missing`);
-          if (!t || typeof t.match !== "string" || !compiles(t.match)) errors.push(`migration.${side} #${i + 1}: match must be a valid regular expression`);
+          if (!compileRegex(t?.match).re) errors.push(`migration.${side} #${i + 1}: match must be a valid regular expression`);
         });
       }
     }
@@ -547,50 +518,6 @@ function checkChangeAnalysis(g: PrGraph, work: WorkData | null, errors: string[]
       }
     }
   }
-}
-
-// Code excerpts: ranges of a file's diff, "@@" hunk headers between them.
-interface ExcerptRange {
-  header: string | null;
-  lines: string[];
-}
-
-/** An excerpt's ranges: the lines after each "@@" header (or before the first), with that header. */
-function excerptRanges(code: string): ExcerptRange[] {
-  const out: ExcerptRange[] = [{ header: null, lines: [] }];
-  for (const l of code.replace(/\s+$/, "").split("\n")) {
-    if (l.startsWith("@@")) out.push({ header: l, lines: [] });
-    else if (!l.startsWith("\\")) out[out.length - 1].lines.push(l);
-  }
-  return out.filter((r) => r.lines.length);
-}
-
-const hunkAt = (header: string | null): string | null => /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(header ?? "")?.slice(1, 3).join(",") ?? null;
-
-/** Where a range occurs in a file's diff lines as consecutive lines of one hunk (the hunk its header names, when it
- *  has one): the index of each occurrence. A blank excerpt line stands for a blank context line. */
-function excerptMatches(lines: string[], range: ExcerptRange): number[] {
-  const want = hunkAt(range.header);
-  const hits: number[] = [];
-  let hunk: string | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].startsWith("@@")) {
-      hunk = hunkAt(lines[i]);
-      continue;
-    }
-    if (want && hunk !== want) continue;
-    let j = 0;
-    while (
-      j < range.lines.length &&
-      i + j < lines.length &&
-      !lines[i + j].startsWith("@@") &&
-      (lines[i + j] === range.lines[j] || (range.lines[j] === "" && lines[i + j] === " "))
-    ) {
-      j++;
-    }
-    if (j === range.lines.length) hits.push(i);
-  }
-  return hits;
 }
 
 // Pseudocode: a diff of pseudocode per scope (see Pseudocode in SKILL.md). The page shows it with nothing around it.
@@ -637,21 +564,19 @@ function checkPseudocode(g: PrGraph, errors: string[], warnings: string[]): void
   if (boxes.length) warnings.push(`pseudocode missing on ${boxes.length} changed service or module box(es): ${list(boxes)}; the Pseudocode view shows what is inside them instead`);
 }
 
-export function printReport(file: string, { errors, warnings, stats, checked, impact }: ValidationReport): void {
-  console.log(`${file}: ${errors.length} error(s), ${warnings.length} warning(s)`);
-  if (stats) console.log(`  nodes ${stats.nodes} (levels 0/1/2/3: ${stats.levels.join("/")}), edges ${stats.edges}, concepts ${stats.concepts.map(([c, n]) => `${c}:${n}`).join(" ")}`);
-  if (impact?.headline) console.log(`  impact: ${impact.headline} — ${impact.detail}`);
-  if (checked) console.log(`  checked against GitHub and the code: ${checked.files} files, ${checked.excerpts} code excerpts, ${checked.evidence} evidence lines`);
-  else console.log("  NOT checked against GitHub or the code (no --work)");
-  for (const e of errors) console.log(`  ERROR ${e}`);
-  for (const w of warnings) console.log(`  warn  ${w}`);
+/** The report as the command prints it, one line per item. */
+export function formatReport(file: string, { errors, warnings, stats, checked, impact }: ValidationReport): string {
+  const out = [`${file}: ${errors.length} error(s), ${warnings.length} warning(s)`];
+  if (stats) out.push(`  nodes ${stats.nodes} (levels 0/1/2/3: ${stats.levels.join("/")}), edges ${stats.edges}, concepts ${stats.concepts.map(([c, n]) => `${c}:${n}`).join(" ")}`);
+  if (impact?.headline) out.push(`  impact: ${impact.headline} — ${impact.detail}`);
+  if (checked) out.push(`  checked against GitHub and the code: ${checked.files} files, ${checked.excerpts} code excerpts, ${checked.evidence} evidence lines`);
+  else out.push("  NOT checked against GitHub or the code (no --work)");
+  for (const e of errors) out.push(`  ERROR ${e}`);
+  for (const w of warnings) out.push(`  warn  ${w}`);
+  return out.join("\n");
 }
-
-export function loadWork(dir: string): WorkData {
-  return {
-    pr: JSON.parse(readFileSync(join(dir, "pr.json"), "utf8")) as PrSnapshot,
-    diff: readFileSync(join(dir, "pr.diff"), "utf8"),
-  };
+export function printReport(file: string, report: ValidationReport): void {
+  console.log(formatReport(file, report));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -4,41 +4,15 @@
 //   const sk = loadSkeleton(W);                         // W/skeleton.json from skeleton.ts: pr, concepts, nodes, symbols
 //   prMeta(pr, "Two to four sentences …")               // the graph's `pr` object, straight from GitHub
 //   excerpt(diff, "src/x.ts", "export const handler")   // verbatim diff lines around the first line containing the anchor
+//                                                       // (with its hunk's "@@" header when the lines are in two hunks)
 //   evidence(pr, "src/x.ts", "fetch(`${base}/extract`") // { path, side: "head", line, text } for the first matching line
 //   evidence(pr, "src/old.ts", "sendMessage(", { side: "base" })   // code the PR removed or changed
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Concept, Evidence, FileKind, LineCounts, Node, NodeKind, PrMeta, PrState, Status } from "./pr-graph.ts";
-import { readAt, type PrSourceRef } from "./lib/source.ts";
-
-export interface PrFileSnapshot {
-  path: string;
-  previousPath?: string;
-  status: string;
-  additions: number;
-  deletions: number;
-  countedFromDiff?: boolean;
-}
-
-export interface PrSnapshot extends PrSourceRef {
-  number: number;
-  title: string;
-  url: string;
-  author: string;
-  state: PrState;
-  isDraft: boolean;
-  mergedAt: string | null;
-  baseRefName: string;
-  headRefName: string;
-  baseRefOid: string;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  body: string;
-  files: PrFileSnapshot[];
-  diffSource: "github" | "git";
-  fetchedAt: string;
-}
+import type { Concept, Evidence, FileKind, LineCounts, Node, NodeKind, PrMeta, Status } from "./pr-graph.ts";
+import { diffRows, excerptRanges, findRange, splitDiffLines } from "./lib/diff-hunks.ts";
+import { loadWork, readAt, repoOf, statusOf, type PrFileSnapshot, type PrSnapshot, type PrSourceRef, type Repo } from "./lib/snapshot.ts";
+import { pathRole, type FileRole } from "./page/scope.ts";
 
 export interface DiffFile {
   path: string | null;
@@ -59,11 +33,12 @@ export interface Skeleton {
   symbols: Record<string, SymbolCandidate[]>;
 }
 
+export type { PrFileSnapshot, PrSnapshot };
+
+/** W/pr.json and W/pr.diff from fetch.ts. */
 export function loadPr(workDir: string): { pr: PrSnapshot; diff: string } {
-  return {
-    pr: JSON.parse(readFileSync(join(workDir, "pr.json"), "utf8")) as PrSnapshot,
-    diff: readFileSync(join(workDir, "pr.diff"), "utf8"),
-  };
+  const { pr, diff } = loadWork(workDir);
+  return { pr, diff };
 }
 
 export const loadSkeleton = (workDir: string): Skeleton =>
@@ -197,7 +172,9 @@ export function countedFiles(pr: { files: PrFileSnapshot[] }, diff: string): PrF
   });
 }
 
-/** Verbatim excerpt (≤ max lines) around the first changed or context line of `path` containing `anchor`. */
+/** Verbatim excerpt (≤ max lines) around the first changed or context line of `path` containing `anchor`. When its
+ *  first lines also occur elsewhere in the file's diff, it starts with their hunk's "@@" header, so the validator and
+ *  the page find (and number) the right ones. */
 export function excerpt(
   diff: string,
   path: string,
@@ -211,19 +188,26 @@ export function excerpt(
   const at = f.lines.findIndex((l) => !l.startsWith("@@") && hit(l));
   if (at === -1) throw new Error(`anchor ${anchor} not found in the diff of ${path}`);
   const start = Math.max(0, at - before);
-  return f.lines.slice(start, Math.min(f.lines.length, at + after + 1, start + max)).join("\n");
+  const lines = f.lines.slice(start, Math.min(f.lines.length, at + after + 1, start + max));
+  if (lines[0].startsWith("@@")) return lines.join("\n");
+  const first = excerptRanges(lines.join("\n"))[0];
+  if (!first || findRange(diffRows(splitDiffLines(f.lines)), first).length <= 1) return lines.join("\n");
+  const header = f.lines.slice(0, start).findLast((l) => l.startsWith("@@"));
+  if (!header) return lines.join("\n");
+  return [header, ...lines.slice(0, Math.max(max - 1, at - start + 1))].join("\n");
 }
 
 // ---------- evidence ----------
 
-/** { path, side, line, text } for the nth line containing `text` in `path` at the PR's head (or base) commit. */
+/** { path, side, line, text } for the nth line containing `text` in `path` at the PR's head (or base) commit, read
+ *  from the PR's checkout or GitHub (or `repo`). */
 export function evidence(
   pr: PrSourceRef,
   path: string,
   text: string,
-  { side = "head", nth = 1 }: { side?: "head" | "base"; nth?: number } = {},
+  { side = "head", nth = 1, repo = repoOf(pr) }: { side?: "head" | "base"; nth?: number; repo?: Repo } = {},
 ): Evidence {
-  const src = readAt(pr, side, path);
+  const src = readAt(repo, pr, side, path);
   if (src === null) {
     throw new Error(`${path} does not exist at the ${side} commit${side === "head" ? '; removed code needs { side: "base" }' : ""}`);
   }
@@ -368,16 +352,12 @@ const LANG: Record<string, string> = {
   html: "html", toml: "toml", xml: "xml",
 };
 
-function fileKind(path: string): FileKind {
-  if (/(^|\/)(__tests__|tests?)\/|[._-](test|spec)\.[^/]+$/.test(path)) return "test-file";
-  if (/\.(md|mdx|rst|txt)$/i.test(path)) return "doc";
-  if (/(^|\/)(Dockerfile[^/]*|\.env[^/]*|[^/]+\.(json|ya?ml|toml|ini|cfg|lock)|pnpm-lock\.yaml)$/.test(path)) return "config";
-  return "file";
-}
+/** A file's kind from its path, by the rule the page's runtime scope uses (app/page/scope.ts). */
+const FILE_KIND_OF_ROLE: Record<FileRole, FileKind> = { tests: "test-file", docs: "doc", config: "config", code: "file" };
+const fileKind = (path: string): FileKind => FILE_KIND_OF_ROLE[pathRole(path)];
 
 const isInfraPath = (path: string): boolean =>
   /^(infra\/|\.github\/)|(^|\/)(Dockerfile[^/]*|serverless\.ya?ml|docker-compose[^/]*\.ya?ml)$|\.tf$/.test(path);
-const GH_STATUS: Record<string, Status> = { added: "added", copied: "added", removed: "removed" };
 const combine = (statuses: Status[]): Status =>
   statuses.every((s) => s === "added") ? "added" : statuses.every((s) => s === "removed") ? "removed" : "modified";
 const linesText = (l: LineCounts): string =>
@@ -411,7 +391,7 @@ export function buildSkeleton(pr: PrSnapshot, diff: string): Skeleton {
     if (!areaAcc) areas.set(area.id, (areaAcc = { ...area, statuses: [], count: 0 }));
     let modAcc = modules.get(mod.id);
     if (!modAcc) modules.set(mod.id, (modAcc = { ...mod, parent: area.id, statuses: [], count: 0 }));
-    const status: Status = GH_STATUS[f.status] ?? "modified";
+    const status: Status = statusOf(f.status);
     const kind = fileKind(f.path);
     const lines: LineCounts = { added: f.additions, removed: f.deletions };
     const concepts: string[] = [];

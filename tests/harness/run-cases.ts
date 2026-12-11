@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensurePageBundle } from "../../app/lib/inline.ts";
+import { gitRepo } from "../../app/lib/snapshot.ts";
 import { caseIds, casePaths, normalizeCaseId, type CaseMeta, type RunMetadata } from "./cases.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -59,14 +60,8 @@ function initBareClone(clone: string, repo: string): void {
   execFileSync("git", ["-C", clone, "remote", "add", "origin", `https://github.com/${repo}.git`], { stdio: "inherit" });
 }
 
-function hasCommit(clone: string, sha: string): boolean {
-  try {
-    execFileSync("git", ["-C", clone, "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** Whether a bare clone holds a commit (a fresh adapter each time: fetches add commits between calls). */
+const hasCommit = (clone: string, sha: string): boolean => gitRepo({ repo: "", checkout: clone }).hasCommit(sha);
 
 /** Ensures each repository's bare clone holds every needed head and merge-base commit, batching missing SHAs per repo
  *  into one shallow fetch so repeated `--depth=1` fetches cannot collide on `.git/shallow`. */

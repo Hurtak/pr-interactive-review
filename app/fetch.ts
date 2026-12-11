@@ -5,11 +5,11 @@
 //   --checkout  a local clone of the repo, used to read code at the PR's commits and to diff PRs GitHub won't
 //               (over 300 files); default: the current directory's repo when its origin is the PR's repo
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { countedFiles, type PrFileSnapshot, type PrSnapshot } from "./graph-kit.ts";
+import { countedFiles } from "./graph-kit.ts";
+import { gitRepo, saveWork, type PrFileSnapshot, type PrSnapshot } from "./lib/snapshot.ts";
 import type { PrState } from "./pr-graph.ts";
 
 const { values: opt, positionals } = parseArgs({
@@ -53,7 +53,7 @@ if (!repo || /\/(?:\.|\.\.)$/.test(repo)) {
 const checkout = originRepo?.toLowerCase() === repo.toLowerCase() ? dir : null;
 if (opt.checkout && !checkout) throw new Error(`${dir}: expected a checkout with origin ${repo}`);
 const W = resolve(opt.work ?? join(homedir(), "pr-reviews", repo.toLowerCase(), `pr-${number}`));
-const hasCommit = (d: string, sha: string): boolean => tryRun("git", ["-C", d, "cat-file", "-e", `${sha}^{commit}`]) !== null;
+const hasCommit = (sha: string): boolean => (checkout ? gitRepo({ repo, checkout }).hasCommit(sha) : false);
 
 interface GhPrView {
   number: number;
@@ -103,14 +103,14 @@ for (let attempt = 1; attempt <= 3 && !snapshot; attempt++) {
   const baseSha = run("gh", ["api", `repos/${repo}/compare/${pr.baseRefOid}...${pr.headRefOid}`, "--jq", ".merge_base_commit.sha"]).trim();
 
   if (checkout) {
-    if (!hasCommit(checkout, pr.headRefOid)) tryRun("git", ["-C", checkout, "fetch", "--quiet", "origin", `pull/${number}/head`]);
-    if (!hasCommit(checkout, baseSha)) tryRun("git", ["-C", checkout, "fetch", "--quiet", "origin", baseSha]);
+    if (!hasCommit(pr.headRefOid)) tryRun("git", ["-C", checkout, "fetch", "--quiet", "origin", `pull/${number}/head`]);
+    if (!hasCommit(baseSha)) tryRun("git", ["-C", checkout, "fetch", "--quiet", "origin", baseSha]);
   }
   let diff = tryRun("gh", ["pr", "diff", String(number), "--repo", repo]);
   let diffSource: "github" | "git" = "github";
   if (diff === null) {
     // GitHub refuses diffs over 300 files or about 20,000 lines; diff the same commits locally instead.
-    if (!checkout || !hasCommit(checkout, pr.headRefOid) || !hasCommit(checkout, baseSha)) {
+    if (!checkout || !hasCommit(pr.headRefOid) || !hasCommit(baseSha)) {
       throw new Error("GitHub will not serve this diff and no local checkout has both commits. Rerun from a clone of the PR repository or pass --checkout.");
     }
     diff = run("git", ["-C", checkout, "diff", "--no-color", "--no-ext-diff", "--find-renames", baseSha, pr.headRefOid]);
@@ -148,12 +148,10 @@ const out: PrSnapshot = {
   body: pr.body ?? "",
   files: list,
   diffSource,
-  checkout: checkout && hasCommit(checkout, pr.headRefOid) && hasCommit(checkout, baseSha) ? checkout : null,
+  checkout: checkout && hasCommit(pr.headRefOid) && hasCommit(baseSha) ? checkout : null,
   fetchedAt: new Date().toISOString(),
 };
-mkdirSync(W, { recursive: true });
-writeFileSync(join(W, "pr.json"), JSON.stringify(out, null, 2) + "\n");
-writeFileSync(join(W, "pr.diff"), diff);
+const saved = saveWork(W, { pr: out, diff });
 
 const byStatus: Record<string, number> = {};
 for (const f of list) byStatus[f.status] = (byStatus[f.status] ?? 0) + 1;
@@ -163,4 +161,4 @@ console.log(`  ${list.length} files (${Object.entries(byStatus).map(([s, n]) => 
 console.log(`  diff from ${diffSource}: ${diff.split("\n").length} lines`);
 if (recounted) console.log(`  GitHub lists +0 −0 for ${recounted} file(s) the diff changes; their line counts come from the diff`);
 console.log(`  code is read from ${out.checkout ? `the checkout at ${out.checkout}` : "GitHub's API (no local checkout with both commits)"}`);
-console.log(`  wrote ${join(W, "pr.json")} and ${join(W, "pr.diff")}`);
+console.log(`  wrote ${saved.prPath} and ${saved.diffPath}`);

@@ -4,7 +4,8 @@ import type { Status, Verdict } from "../pr-graph.ts";
 
 /** One line in a file's embedded diff: [sign, text, tag].
  *  sign: "@" (hunk header), "+" (added), "-" (removed), " " (context).
- *  tag: null (hunk/context), "t" (trivial punctuation), "n" (novel/one-off), "~N" (auto repeat), or a pattern id. */
+ *  tag: null (hunk/context), "t" (trivial punctuation), "n" (novel/one-off), "~N" (auto repeat), or a pattern id;
+ *  lineClass() in app/lib/change-rules.ts reads it. */
 export type DiffLineTuple = ["@" | "+" | "-" | " ", string, string | null];
 
 export interface AnalyzedFile {
@@ -12,6 +13,9 @@ export interface AnalyzedFile {
   node: string | null;
   area: string | null;
   pkg: string | null;
+  /** Its package group: pkg, else area, else "(other)" (unitOf in app/lib/change-rules.ts). Migration swaps and the
+   *  page's file lists group files by it. */
+  unit: string;
   status: Status;
   generated: boolean;
   truncated: boolean;
