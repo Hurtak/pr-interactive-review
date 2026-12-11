@@ -32,6 +32,7 @@ function pageSources(): string[] {
     join(skill, "app", "pr-graph.ts"),
     join(skill, "app", "lib", "change-types.ts"),
     join(skill, "app", "lib", "change-rules.ts"),
+    join(skill, "app", "lib", "diff-hunks.ts"),
     join(skill, "vite.config.ts"),
     join(skill, "tsconfig.json"),
     join(pageDir, "tsconfig.json"),
