@@ -7,16 +7,17 @@
 //      the change rules the validator, the analysis and the page share (credentials hidden, reserved tags, regexes
 //      that do not compile, package groups)
 //   3. synthetic graphs, rendered without validation (with their change analysis when they have a diff) and run
-//      through app/check.ts (all views, levels, dark mode, filters, the tour walk in Map and Lanes,
-//      Pseudocode's code rows)
+//      through app/check.ts (every view and level, dark mode, filters, Pseudocode's code rows, Code beside, switches and
+//      links)
 //   2b. hunks and excerpts (app/lib/diff-hunks.ts), and the "code" fixture's Pseudocode blocks (app/page/pseudocode.ts)
 //      in process: folded imports and file heads, the hunk an excerpt names, no code for a generated file, a change
 //      outside the file's symbols
-//   2c. diagram projection (Hide others), Lanes' folding (no overlaps), Map placement with elkjs, and the tour's camera
-//      framing (clear of the Overview minimap, Lanes' scroll windows), in process
+//   2c. diagram projection (Hide others), Map placement with elkjs, and where the Map's camera opens, in process
 //   2d. the review page read back as data, the runs app/check.ts plans for it, and why Chrome cannot start (the Codex
 //      sandbox), in process
-//   4. Pseudocode in Chrome: rendering (indentation, a block's line label) and the reachability and scope UI
+//   4. Pseudocode in Chrome: its rendering (indentation, a block's line label), the view menu, reading down the levels,
+//      Code beside, the diff drawer (Escape and a click outside close it), the light / dark theme, and the reachability
+//      and scope UI
 //   5. every saved case under tests/cases/<id>/{output,metadata}/: its output/review.html matches metadata/case.json,
 //      metadata/graph.json, metadata/changes.json and metadata/pseudocode.json
 // Usage: node tests/harness/selftest.ts [--only <name substring>]
@@ -36,12 +37,12 @@ import { chromePreflight, openChromeOrExit } from "../../app/lib/browser.ts";
 import { checkReview, planRuns, runLine } from "../../app/check.ts";
 import { readPage } from "../../app/lib/inline.ts";
 import { createModel } from "../../app/page/core.ts";
-import { camShowsAll, K_RANGE, lanesShowMost, MAP_READ_K, mapHomeTarget, mapStepSets, mapStepTarget, onStage, type MapFrame } from "../../app/page/framing.ts";
+import { camShowsAll, MAP_READ_K, mapHomeTarget, type MapFrame } from "../../app/page/framing.ts";
 import { overlapArea } from "../../app/page/geometry.ts";
-import { createLanes } from "../../app/page/lanes-layout.ts";
 import { MAP_ONE_VARIANT, MAP_VARIANT_BUDGET, mapCost, mapVariants, placeMap, variantScore, variantsFor, type MapSizes } from "../../app/page/map-layout.ts";
 import { altModes, diffNav, readHash, writeHash, type NavContext } from "../../app/page/nav.ts";
 import { createPseudocode, type PsBlock } from "../../app/page/pseudocode.ts";
+import { readingPasses } from "../../app/page/guided-scroll.ts";
 import { conceptTag, describePr, pathRole, scopeTag, usageDetail, usageTag } from "../../app/page/scope.ts";
 import type { Pattern, PrGraph } from "../../app/pr-graph.ts";
 import type { Camera, ElkInstance, Rect } from "../../app/page/app-types.ts";
@@ -351,32 +352,69 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   expect(rows(of(3, "file:app")).includes("28|+export { LIMIT }"), "Code: a change outside the file's symbols shows under the file");
   expect(!of(3, "sym:lock#leftpad").length && !of(3, "file:lock").length, "Code: a generated file shows no code, its symbols' excerpts included");
   expect(ps.blocks(-2, "all").length === 1 && ps.blocks(-2, "all")[0].isPr === true, "PR: one block for the whole PR");
+  const passes = readingPasses(createModel(codeGraph, data), ps, "all");
+  expect(passes.length === 5 && passes.every((pass, i) => pass.length === ps.blocks(i - 2, "all").length), "Pseudocode visits every block by level, from the whole PR to Files");
+  expect(passes[0][0].examples[0]?.node === "sym:app#handle" && passes[0][0].highlights?.length === 2, "The whole PR's code is each supported highlight's");
+  expect(passes[1].some(s => s.examples.some(b => b.node === "sym:dup#two" && b.label?.line === 41)), "Concepts show numbered symbol excerpts as their code");
+  expect(!passes.flat().some(stop => stop.examples.some(b => b.node === "sym:lock#leftpad")), "Pseudocode does not surface generated code as evidence");
 }
 {
   // Links (app/page/nav.ts): every hash key read and written in one place, checked against the data.
   const ctx: NavContext = {
-    modes: ["map", "lanes", "pseudo"],
+    modes: ["map", "pseudo"],
     minLevel: -1,
     maxLevel: 2,
     hasConcept: (id) => id === "all" || id === "backend",
     hasNode: (id) => id === "svc:a",
-    lastStep: 3,
     hasStacks: false,
   };
-  const st = readHash("#v=lanes&d=1&c=backend&s=svc:a&tour=1&step=2&changed=1&hide=1&stack=1", ctx);
+  const st = readHash("#v=map&d=1&c=backend&s=svc:a&changed=1&hide=1&stack=1", ctx);
   expect(
-    isDeepStrictEqual(st, { mode: "lanes", level: 1, concept: "backend", selected: "svc:a", tour: true, step: 2, changedOnly: true, hideOthers: true, stacked: false }),
+    isDeepStrictEqual(st, { mode: "map", level: 1, at: 0, beside: false, concept: "backend", selected: "svc:a", changedOnly: true, hideOthers: true, stacked: false }),
     "a link's keys are read together; stack needs stacks",
   );
-  expect(new URLSearchParams(writeHash(st, "#keep=me&z=concepts")).toString() === "keep=me&v=lanes&d=1&c=backend&s=svc%3Aa&tour=1&step=2&changed=1&hide=1", "writing a link keeps foreign keys and drops the retired z");
+  expect(
+    new URLSearchParams(writeHash(st, "#keep=me&z=concepts&tour=1&step=2&read=pinned")).toString() === "keep=me&v=map&d=1&c=backend&s=svc%3Aa&changed=1&hide=1",
+    "writing a link keeps foreign keys and drops the retired ones (z, tour, step, read)",
+  );
   const legacy = readHash("v=tour&step=9&z=concepts", ctx);
-  expect(legacy.mode === "map" && legacy.tour && legacy.step === 3 && legacy.level === -1, "v=tour opens the Map with the tour on; z=concepts is the Concepts level; step is clamped");
+  expect(legacy.mode === "map" && legacy.level === -1 && readHash("v=lanes&d=1", ctx).mode === "map", "old Tour and Lanes links open the Map; z=concepts is the Concepts level");
   const bad = readHash("v=patterns&d=7&c=nope&s=gone", ctx, 5);
   expect(bad.mode === "map" && bad.level === 2 && bad.concept === "all" && bad.selected === null, "an unknown view, concept or box is dropped; a bad level falls back within range");
   expect(readHash("v=pseudo&d=-2", ctx).level === -2 && readHash("v=map&d=-2", ctx).level === null && readHash("v=map&d=", ctx).level === null, "detail levels are checked against each view's range");
-  expect(isDeepStrictEqual(altModes({ pr: { pseudocode: "+x" } }, null), ["pseudo"]) && altModes({ pr: {} }, null).length === 0, "Pseudocode needs pr.pseudocode");
-  const ch = diffNav(st, { ...st, tour: false, step: 0 });
-  expect(ch.tour && ch.step && !ch.mode && !ch.level && !ch.filters, "a move lists exactly what it changes");
+  expect(
+    isDeepStrictEqual(altModes({ pr: { pseudocode: "+x" } }, null), ["pseudo"]) && altModes({ pr: {} }, null).length === 0,
+    "Pseudocode needs pr.pseudocode",
+  );
+  const read = readHash("v=pseudo&at=2&d=2&beside=1", ctx);
+  expect(
+    read.mode === "pseudo" && read.level === 2 && read.at === 2 && read.beside && isDeepStrictEqual(readHash(writeHash(read), ctx), read),
+    "Pseudocode keeps its level, block and Code beside in links",
+  );
+  const retired = readHash("v=pseudo&at=4&d=3", ctx);
+  expect(
+    retired.mode === "pseudo" && retired.level === 2 && retired.at === 0 && readHash("v=pseudo&d=4", ctx).level === null && readHash("v=map&d=3", { ...ctx, maxLevel: 3 }).level === 3,
+    "a link to Pseudocode's retired Code level opens Files at its first block; the Map's d=3 is its own",
+  );
+  expect(
+    readHash("v=pseudo&at=-1", ctx).at === 0 && readHash("v=map&at=2", ctx).at === 0 && !new URLSearchParams(writeHash({ ...st, at: 2 })).has("at"),
+    "a block is read and written only for Pseudocode, and never below 0",
+  );
+  expect(
+    readHash("v=map&beside=1", ctx).beside && !readHash("v=pseudo&beside=1", { ...ctx, modes: ["map"] }).beside,
+    "Code beside stays in the link while another view is open, and only on a page with Pseudocode",
+  );
+  const old = (q: string): string => {
+    const s = readHash(q, ctx);
+    return `${s.mode}${s.beside ? "+beside" : ""}`;
+  };
+  expect(
+    old("v=walk") === "pseudo+beside" && old("v=pinned&d=-1") === "pseudo+beside" && old("v=scroll&read=split") === "pseudo+beside" && old("v=scroll") === "pseudo+beside" && old("v=scroll&read=pseudo") === "pseudo",
+    "old Walkthrough, Pinned logic and v=scroll links open Pseudocode, with the code beside unless they read Pseudocode",
+  );
+  const ch = diffNav(st, { ...st, mode: "pseudo", at: 1 });
+  expect(ch.mode && ch.at && !ch.level && !ch.concept && !ch.selected && !ch.filters && !ch.beside, "a move lists exactly what it changes");
+  expect(diffNav(st, { ...st, beside: true }).beside, "turning Code beside on is a move of its own");
 }
 {
   const g = structuredClone(codeGraph);
@@ -597,31 +635,6 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   expect(hideOk, "Hide others keeps the lens's boxes and context, their connections and nesting, and maps the rest to a drawn ancestor");
   expect(!big.view({ level: 1, hideOthers: true }).hideOthers, "Hide others does nothing without a concept lens");
 
-  // Lanes: every box of the view drawn (or folded into a "+N" marker) and no two drawn boxes overlapping, at every level
-  // and lens, on every synthetic graph.
-  const charW = { width: (text: string) => text.length * 7 };
-  let lanesOk = true;
-  let markers = 0;
-  let layouts = 0;
-  for (const name of ["code", "big400", "dense400", "dupes", "emptyconcept", "noedges", "single", "skip"]) {
-    const m = createModel(synth(name));
-    const lanes = createLanes(m, charW);
-    for (let level = m.minLevel; level <= m.maxLevel; level++) {
-      const base = lanes.base(m.view({ level }));
-      for (const c of m.concepts) {
-        const view = m.view({ level, concept: c.id });
-        const lg = lanes.geometry(base, view, lanes.focusOf(c.id));
-        const rs = [...lg.rects.values()];
-        layouts++;
-        markers += lg.more.size;
-        for (let i = 0; i < rs.length && lanesOk; i++) for (let j = i + 1; j < rs.length; j++) if (overlapArea(rs[i], rs[j]) > 0) lanesOk = false;
-        lanesOk &&= view.leaves.every((n) => lg.rects.has(lg.at(n.id)));
-        lanesOk &&= [...lg.more.values()].every((mk) => mk.ids.length > 1 && mk.ids.every((id) => lg.at(id) === mk.id && !lg.rects.has(id)));
-      }
-    }
-  }
-  expect(lanesOk && markers > 0, `Lanes draws every box once, with no overlaps, in ${layouts} layouts (${markers} "+N" markers)`);
-
   // Map: ELK places every box inside its frame and no two siblings on each other; a big graph tries fewer option sets.
   const ELK = createRequire(join(root, "package.json"))("elkjs/lib/elk.bundled.js") as new () => ElkInstance;
   const mm = createModel(synth("big400"));
@@ -652,52 +665,26 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   expect(variantsFor(MAP_ONE_VARIANT + 1, 5) === 1 && variantsFor(MAP_VARIANT_BUDGET + 1, 5) === 2 && variantsFor(10, 5) === 5, "a big Map tries fewer ELK option sets");
   expect(variantScore(1, 0) > variantScore(1.04, 3) && variantScore(1, 0) < variantScore(1.06, 3), "left-to-right is kept unless another option set fits 5% larger");
 
-  // Framing, on a 1000×700 stage with the Map's insets and a 200×120 minimap in its bottom-left corner.
+  // Where the Map opens, on a 1000×700 stage with the Map's insets.
   const ins = { t: 70, b: 28, l: 24, r: 64 };
   const vp = { w: 1000, h: 700, uw: 1000 - ins.l - ins.r, uh: 700 - ins.t - ins.b, ox: ins.l + (1000 - ins.l - ins.r) / 2, oy: ins.t + (700 - ins.t - ins.b) / 2, left: 0, top: 0, ins };
-  const minimap = { x: 16, y: 700 - 16 - 120, w: 200, h: 120 };
-  const bounds = { x: 0, y: 0, w: 6000, h: 4000 };
-  const frameOf = (rects: [string, Rect][]): MapFrame => ({
-    rects: new Map(rects),
-    frameSet: new Set(),
-    edges: [],
-    bounds,
-    cardIds: rects.map(([id]) => id),
-    view: { rep: (id) => (rects.some(([x]) => x === id) ? id : null) },
-  });
+  const frameOf = (rects: [string, Rect][], bounds: Rect): MapFrame => ({ rects: new Map(rects), bounds, cardIds: rects.map(([id]) => id) });
+  // Where a box of the map lands on the stage under a camera, and whether it lands inside the framing area.
+  const onStage = (r: Rect, c: Camera): Rect => ({ x: vp.ox + (r.x - c.cx) * c.k, y: vp.oy + (r.y - c.cy) * c.k, w: r.w * c.k, h: r.h * c.k });
   const inArea = (r: Rect, c: Camera): boolean => {
-    const b = onStage(vp, r, c);
+    const b = onStage(r, c);
     return b.x >= ins.l - 0.5 && b.y >= ins.t - 0.5 && b.x + b.w <= ins.l + vp.uw + 0.5 && b.y + b.h <= ins.t + vp.uh + 0.5;
   };
-  // A step in the map's bottom-left corner, where the minimap sits once the camera leaves part of the map out.
-  const corner: [string, Rect][] = [["a", { x: 0, y: 3880, w: 200, h: 56 }], ["b", { x: 260, y: 3900, w: 200, h: 56 }]];
-  const lay = frameOf([...corner, ["far", { x: 5800, y: 0, w: 200, h: 56 }]]);
-  // Boxes without frames or ancestors.
-  const flat = { isDescendantOrSelf: (a: string, b: string) => a === b, node: () => ({ ancestors: [] }) } as unknown as Parameters<typeof mapStepSets>[0];
-  const E = mapStepSets(flat, lay, ["a", "b"]);
-  const t = mapStepTarget(vp, lay, E, () => minimap)!;
-  expect(
-    E.top.join() === "a,b" && corner.every(([, r]) => inArea(r, t) && overlapArea(onStage(vp, r, t), minimap) === 0),
-    "a step's boxes are framed in the stage and clear of the Overview minimap",
-  );
-  expect(mapStepTarget(vp, lay, mapStepSets(flat, lay, ["gone"]), () => minimap) === null, "a step with no drawn box has no camera");
-  const whole = frameOf([["a", { x: 0, y: 0, w: 300, h: 200 }]]);
-  whole.bounds = { x: 0, y: 0, w: 300, h: 200 };
+  const whole = frameOf([["a", { x: 0, y: 0, w: 300, h: 200 }]], { x: 0, y: 0, w: 300, h: 200 });
   const fit = mapHomeTarget(vp, whole, () => true);
   expect(fit.k >= MAP_READ_K && camShowsAll(vp, fit, whole.bounds), "a map that fits at a readable zoom opens whole");
+  // A big map: two boxes in its bottom-left corner, and the one changed box far off in its top-right corner.
+  const lay = frameOf(
+    [["a", { x: 0, y: 3880, w: 200, h: 56 }], ["b", { x: 260, y: 3900, w: 200, h: 56 }], ["far", { x: 5800, y: 0, w: 200, h: 56 }]],
+    { x: 0, y: 0, w: 6000, h: 4000 },
+  );
   const home = mapHomeTarget(vp, lay, (id) => id === "far");
-  expect(home.k === MAP_READ_K && inArea(lay.rects.get("far")!, home), "a big map opens at the readable floor over its changed boxes");
-  // Lanes: boxes that fit are shown with a margin; a spread that does not is shown from the window holding the most.
-  const board = { x: 0, y: 0, w: 5000, h: 3000 };
-  const lvp = { ...vp, ins: { t: 0, b: 0, l: 240, r: 0 }, uw: 760, uh: 700, ox: 240 + 380, oy: 350 };
-  const near: Rect[] = [{ x: 1200, y: 900, w: 240, h: 64 }, { x: 1524, y: 980, w: 240, h: 64 }];
-  const c1 = lanesShowMost(lvp, near, 1, board)!;
-  const win = (c: Camera): Rect => ({ x: c.cx - lvp.uw / 2 / c.k, y: c.cy - lvp.uh / 2 / c.k, w: lvp.uw / c.k, h: lvp.uh / c.k });
-  const holds = (w: Rect, r: Rect): boolean => r.x >= w.x - 0.5 && r.y >= w.y - 0.5 && r.x + r.w <= w.x + w.w + 0.5 && r.y + r.h <= w.y + w.h + 0.5;
-  expect(c1.k === 1 && near.every((r) => holds(win(c1), r)), "Lanes shows a step's boxes at 100% when they fit");
-  const spread: Rect[] = [{ x: 100, y: 100, w: 240, h: 64 }, { x: 4000, y: 2000, w: 240, h: 64 }, { x: 4300, y: 2100, w: 240, h: 64 }];
-  const c2 = lanesShowMost(lvp, spread, 1, board)!;
-  expect(c2.k === K_RANGE.lanes[0] && spread.slice(1).every((r) => holds(win(c2), r)) && holds(board, win(c2)), "Lanes shows the window holding most of a spread step, within the board");
+  expect(home.k === MAP_READ_K && inArea(lay.rects.get("far")!, home) && !camShowsAll(vp, home, lay.bounds), "a big map opens at the readable floor over its changed boxes");
 }
 
 {
@@ -706,7 +693,11 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   const page = readPage(renderUnvalidated(codeGraph, join(work, "code.work")));
   expect(isDeepStrictEqual(page.graph, codeGraph) && page.changes?.files.some((f) => f.path === "src/app.ts"), "a rendered page reads back as its graph and its change analysis");
   const names = planRuns(page.graph!, page.changes).map((r) => r.name);
-  expect(["map-tour-walk", "lanes-tour-walk", "pseudo-code", "map-hide-others"].every((n) => names.includes(n)), "the browser check plans the tour walks, Pseudocode and the filters for a page");
+  expect(
+    ["map-default", "map-hide-others", "pseudo-files", "beside-concepts", "beside-switch", "map-to-beside", "legacy-walk", "legacy-pinned", "legacy-code"].every((n) => names.includes(n)) &&
+      !names.some((n) => /^(walk|pinned)-/.test(n) || n === "pseudo-code"),
+    "the browser check plans the Map and its filters, Pseudocode with and without the code beside, the switches and old links",
+  );
   expect(chromePreflight({ CODEX_SANDBOX: "seatbelt" }, "darwin", "25.0.0")?.kind === "sandbox", "Chrome is known not to start inside the Codex sandbox on macOS 26");
   expect(
     chromePreflight({}, "darwin", "25.0.0") === null && chromePreflight({ CODEX_SANDBOX: "seatbelt" }, "darwin", "24.6.0") === null && chromePreflight({ CODEX_SANDBOX: "seatbelt" }, "linux", "25.0.0") === null,
@@ -734,7 +725,7 @@ for (const g of graphs) {
   expect(!bad.length, bad.length ? `${name}:\n${[...bad.map(runLine), summary].join("\n")}` : `${name}: ${summary}`);
 }
 
-// 4. browser DOM assertions for Pseudocode (code fixture + unwired-library reachability UI)
+// 4. browser DOM assertions for the reading views (code fixture + unwired-library reachability UI)
 if (checkCode || checkUnwiredDom) {
   const chrome = await openChromeOrExit();
   const { page, close } = await chrome.page();
@@ -761,6 +752,100 @@ if (checkCode || checkUnwiredDom) {
       const filesRes = await at("v=pseudo&d=2");
       expect(filesRes.indented === 0, "Files: indentation is padding, not leading spaces");
       expect(filesRes.blocks["file:tool"]?.[0].line === ":5", "Files: a code block's label shows the line its first code row is on");
+      const views = await page.locator("#modesw [data-mode]").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.mode ?? ""));
+      expect(
+        views[0] === "map" &&
+          views.includes("pseudo") &&
+          !views.some((m) => ["walk", "pinned", "lanes", "tour", "scroll"].includes(m)) &&
+          !(await page.locator("[data-reading]").count()),
+        `the view menu lists the Map and Pseudocode, and none of the retired views (${views.join(", ")})`,
+      );
+      const link = () => new URLSearchParams(new URL(page.url()).hash.slice(1));
+      await at("v=pseudo");
+      const beside = page.locator(".gs-bar [data-gs-beside]");
+      expect((await beside.getAttribute("aria-checked")) === "false" && !(await page.locator(".gs-beside").count()), "Pseudocode opens in one column, Code beside off");
+      const modules = page.locator('.gs-pass[data-pass="1"]');
+      expect(isDeepStrictEqual(await modules.locator(".gs-transition > *").allTextContents(), ["Services", "↓", "Modules"]), "a level's divider names the level before it and its own");
+      await modules.evaluate((el) => el.scrollIntoView());
+      await page.waitForFunction(() => document.querySelector<HTMLInputElement>("#lvl")?.value === "1");
+      expect(link().get("d") === "1", "scrolling across a divider moves the detail slider and the link");
+      await beside.click();
+      await page.waitForSelector(".gs-beside");
+      expect(
+        link().get("beside") === "1" && link().get("d") === "1" && (await beside.getAttribute("aria-checked")) === "true",
+        "the Code beside switch keeps the level and puts itself in the link",
+      );
+      expect((await modules.locator(".gs-source .psb.code").count()) > 0, "with Code beside the modules show their implementations");
+      await page.click(".gs-source .psb.code");
+      await page.waitForSelector("#drawer.open");
+      await page.keyboard.press("Escape");
+      expect(
+        await page.waitForFunction(() => !document.querySelector("#drawer.open"), null, { timeout: 3000 }).then(() => true, () => false),
+        "a code sample opens its diff, and Escape closes it",
+      );
+      const firstConcept = page.locator('.gs-pass[data-pass="-1"] article').first();
+      expect(
+        (await firstConcept.locator(".gs-intent .psb").count()) === 1 && (await firstConcept.locator(".gs-sample").count()) > 1,
+        "Code beside shows a concept's excerpts next to its one pseudocode block",
+      );
+      const whole = page.locator('.gs-pass[data-pass="-2"]');
+      expect(
+        (await whole.locator(".gs-sample").count()) === 2 && (await whole.locator(".gs-sample .gs-description").count()) === 2 && !(await page.locator("[data-gs-example]").count()),
+        "Code beside shows both highlights, each with its story and lines, next to the whole PR's pseudocode",
+      );
+      await page.keyboard.press("p");
+      await page.waitForFunction(() => !document.querySelector(".gs-beside"));
+      expect(link().get("v") === "pseudo" && !link().has("beside") && (await beside.getAttribute("aria-checked")) === "false", "P turns Code beside off again");
+      expect((await page.locator(".gs-pass[data-pass='-2'] .psb:not(.code)").count()) === 1, "Pseudocode begins with the whole PR's pseudocode");
+      const optional = firstConcept.locator("details.gs-optional");
+      await optional.locator("summary").click();
+      await optional.locator(".psb.code").first().waitFor();
+      expect((await optional.locator(".gs-sample").count()) > 1, "Pseudocode shows a concept's source on demand, without leaving its level");
+      // The diff drawer stays open on a click inside it, shows other code's file on a click on that code (as a new
+      // drawer, with no way back), and closes on a click anywhere else.
+      const samples = optional.locator(".gs-sample .psb");
+      await samples.first().click();
+      await page.waitForSelector("#drawer.open");
+      await page.click("#drawer .dr-sub");
+      await page.waitForTimeout(150);
+      const keptOpen = (await page.locator("#drawer.open").count()) === 1;
+      await page.locator("#drawer .dr-h").evaluate((el) => el.setAttribute("data-was", ""));
+      const swapped = await samples
+        .nth(1)
+        .click({ position: { x: 24, y: 24 }, timeout: 5000 })
+        .then(() => page.waitForTimeout(150))
+        .then(async () => (await page.locator("#drawer.open").count()) === 1 && !(await page.locator("#drawer [data-was], #drawer [data-dr='back']").count()))
+        .catch(() => false);
+      await page.click("#lens .kicker");
+      const closed = await page.waitForFunction(() => !document.querySelector("#drawer.open"), null, { timeout: 3000 }).then(() => true, () => false);
+      expect(
+        keptOpen && swapped && closed,
+        `the diff drawer stays open on a click inside it (${keptOpen}), shows other code's file afresh (${swapped}) and closes on a click outside it (${closed})`,
+      );
+      // A level's divider takes the theme's ink on a band of its own; the header's button switches the theme, the
+      // choice outlasts a reload, and picking the system's theme again forgets it.
+      const band = () =>
+        page.locator('.gs-pass[data-pass="-1"] .gs-divider').evaluate((el) => {
+          const probe = document.createElement("div");
+          probe.style.color = "var(--ink)";
+          document.body.append(probe);
+          const ink = getComputedStyle(probe).color;
+          probe.remove();
+          return { inked: getComputedStyle(el).color === ink, bg: getComputedStyle(el).backgroundColor, theme: document.documentElement.dataset.theme };
+        });
+      const light = await band();
+      await page.click("#theme-btn");
+      const dark = await band();
+      const pressed = await page.locator("#theme-btn").getAttribute("aria-pressed");
+      await page.reload();
+      await page.waitForFunction(() => document.body.dataset.mode === "pseudo");
+      const kept = await page.evaluate(() => document.documentElement.dataset.theme);
+      await page.click("#theme-btn");
+      const forgot = await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem("pr-review-theme")]);
+      expect(
+        light.theme === "light" && light.inked && dark.theme === "dark" && dark.inked && dark.bg !== light.bg && pressed === "true" && kept === "dark" && forgot[0] === "light" && forgot[1] === null,
+        `level dividers follow the theme, and the header's button switches it and keeps the choice (${JSON.stringify({ light, dark, pressed, kept, forgot })})`,
+      );
     }
     if (checkUnwiredDom) {
       const unwiredGraphPath = join(work, "unwired-dom.json");
@@ -829,7 +914,7 @@ if (checkCode || checkUnwiredDom) {
       await openAt("v=pseudo&d=-1");
       const conceptTags = await page.evaluate(() =>
         Object.fromEntries(
-          [...document.querySelectorAll<HTMLElement>(".psb[data-psc]")].map((el) => [
+          [...document.querySelectorAll<HTMLElement>('.gs-pass[data-pass="-1"] .gs-item[data-psc]')].map((el) => [
             el.dataset.psc!,
             {
               warn: Boolean(el.querySelector(".psb-tag.warn")),
@@ -850,7 +935,7 @@ if (checkCode || checkUnwiredDom) {
       await openAt("v=pseudo&d=0&s=lib:analysis");
       const libDom = await page.evaluate(() => ({
         tags: Object.fromEntries(
-          [...document.querySelectorAll<HTMLElement>(".psb[data-psn]")].map((el) => [
+          [...document.querySelectorAll<HTMLElement>('.gs-pass[data-pass="0"] .gs-item[data-psn]')].map((el) => [
             el.dataset.psn!,
             {
               warn: Boolean(el.querySelector(".psb-tag.warn")),

@@ -103,9 +103,8 @@ function big(nsvc: number, nmod: number, nfile: number, nsym: number, nedges: nu
 save("big400", big(4, 5, 4, 4, 300)); // 4+20+80+320 = 424
 save("big1000", big(6, 6, 6, 4, 700)); // 6+36+216+864 = 1122
 
-// 2b. dense folded lanes: big400 plus 120 tests that all exercise two subjects, so a folded Lanes cell needs more
-//     than two rows of markers (the case that used to overlap; it must fold into "+N": selftest lays it out in Node
-//     and checks that no two boxes overlap)
+// 2b. dense: big400 plus 120 tests that all exercise the same two subjects, so each of those two boxes takes 60
+//     `tests` edges
 {
   const g = big(4, 5, 4, 4, 300);
   const files = g.nodes.filter((n) => n.level === 2);

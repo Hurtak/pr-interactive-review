@@ -1,6 +1,6 @@
-/* Edge geometry shared by every layout: cubic Bézier segments ending where an arrowhead (tip, direction, length)
- * starts, made from ELK's orthogonal routes or as curves between boxes, and the sampling the edge labels and Lanes'
- * router use. Pure: no DOM, testable in Node. */
+/* The Map's edge geometry: cubic Bézier segments ending where an arrowhead (tip, direction, length) starts, made from
+ * ELK's orthogonal routes or as curves between boxes, and the points along them where edge labels can sit. Pure: no
+ * DOM, testable in Node. */
 import type { CubicSeg, EdgeGeo, Point, Rect } from "./app-types.ts";
 import type { AggregatedEdge } from "./core.ts";
 

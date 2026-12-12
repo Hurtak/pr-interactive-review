@@ -177,9 +177,7 @@ export interface PrModel {
   stackGroup: ModelNode | null;
   stackOf: (id: string) => string | null;
   maxLevel: number;
-  totals: { nodes: StatusCounts; files: StatusCounts };
   node: (id: string) => ModelNode | undefined;
-  descendants: (id: string) => ModelNode[];
   edgesTouching: (id: string) => ModelEdge[];
   isDescendantOrSelf: (id: string, ancestorId: string) => boolean;
   nodeMatches: (n: ModelNode, concept: string) => boolean;
@@ -440,8 +438,8 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
   }
 
   // ---------- stacks: repeated files grouped into one box each (Map's "Stack repeats"), under a synthetic root ----------
-  // Synthetic nodes live in `nodes` (the inspector and edges find them) but outside `roots` and the totals; only a
-  // stacked view shows them, and it hides their member files instead.
+  // Synthetic nodes live in `nodes` (the inspector and edges find them) but outside `roots`; only a stacked view shows
+  // them, and it hides their member files instead.
   const memberStack = new Map<string, string>(); // file node id -> stack id
   const stackList: ModelNode[] = [];
   let stackGroup: ModelNode | null = null;
@@ -542,7 +540,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
   // ---------- concepts: the level above services ----------
   // One synthetic box per concept (data order), holding the top-level nodes whose primary concept it is; nodes without
   // one go to "Other". Concepts are the top ancestors of everything below them, so lifting, selection and the level
-  // animation (boxes grow out of their concept) work as for any container. Like stacks, they stay out of the totals.
+  // animation (boxes grow out of their concept) work as for any container.
   const conceptNodes: ModelNode[] = [];
   {
     const groups = new Map<string | null, ModelNode[]>();
@@ -656,20 +654,6 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     if (id === ancestorId) return true;
     const n = nodes.get(id);
     return !!n && n.ancestors.includes(ancestorId);
-  }
-
-  function descendants(id: string): ModelNode[] {
-    const out: ModelNode[] = [];
-    const start = nodes.get(id);
-    if (!start) return out;
-    const walk = (n: ModelNode): void => {
-      n.children.forEach((c) => {
-        out.push(c);
-        walk(c);
-      });
-    };
-    walk(start);
-    return out;
   }
 
   /** Original edges with at least one endpoint inside the subtree of `id`. */
@@ -837,13 +821,6 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
 
   const scope = createScope({ nodes, roots, edges });
 
-  const totals = { nodes: emptyCounts(), files: emptyCounts() };
-  for (const n of nodes.values()) {
-    if (n.synthetic) continue;
-    totals.nodes[n.status] += 1;
-    if (n.level === 2) totals.files[n.status] += 1;
-  }
-
   return {
     data,
     pr: cleanPr(data.pr),
@@ -860,9 +837,7 @@ export function createModel(data: PrGraph, changes: ChangeAnalysis | null = null
     stackGroup,
     stackOf,
     maxLevel,
-    totals,
     node,
-    descendants,
     edgesTouching,
     isDescendantOrSelf,
     nodeMatches,
@@ -887,24 +862,6 @@ export function fmtLines(lines?: LineCounts | null): string {
   if (added) parts.push(`+${added}`);
   if (removed) parts.push(`−${removed}`);
   return parts.join(" ");
-}
-
-/** Unified-diff excerpt -> HTML lines with classes diff-add / diff-del / diff-ctx / diff-hunk. */
-export function diffToHtml(code?: string | null): string {
-  if (!code) return "";
-  return str(code)
-    .split("\n")
-    .map((line) => {
-      const cls = line.startsWith("@@")
-        ? "diff-hunk"
-        : line.startsWith("+")
-          ? "diff-add"
-          : line.startsWith("-")
-            ? "diff-del"
-            : "diff-ctx";
-      return `<span class="${cls}">${esc(line) || " "}</span>`;
-    })
-    .join("\n");
 }
 
 let measureCtx: CanvasRenderingContext2D | null = null;
@@ -972,7 +929,6 @@ export const PRG = {
   loadChanges,
   esc,
   fmtLines,
-  diffToHtml,
   measureText,
   shortPath,
   count,
