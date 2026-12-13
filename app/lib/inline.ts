@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { altModes, type Mode } from "../page/nav.ts";
 import type { PrGraph } from "../pr-graph.ts";
 import type { ChangeAnalysis } from "./change-types.ts";
 
@@ -124,8 +125,11 @@ export function readPage(html: string): { graph: PrGraph | null; changes: Change
   return { graph: data === null ? null : (JSON.parse(data) as PrGraph), changes: changes === null ? null : (JSON.parse(changes) as ChangeAnalysis | null) };
 }
 
-/** Inlines ELK, the built page bundle, graph JSON and optional change analysis into one standalone HTML page. */
-export function renderPage(graph: Partial<PrGraph> & { pr?: Partial<PrGraph["pr"]> }, changes: ChangeAnalysis | null = null): string {
+/** Inlines ELK, the built page bundle, graph JSON and optional change analysis into one standalone HTML page. `start`:
+ *  the view the page opens on when its link names none (body[data-start]); it must be one the page offers. */
+export function renderPage(graph: Partial<PrGraph> & { pr?: Partial<PrGraph["pr"]> }, changes: ChangeAnalysis | null = null, start: Mode = "map"): string {
+  const views: Mode[] = ["map", ...altModes(graph, changes)];
+  if (!views.includes(start)) throw new Error(`the page has no ${start} view (it offers ${views.join(", ")})`);
   const replacements: Record<string, () => string> = {
     elk: () => scriptSafe(elkSource()),
     app: () => scriptSafe(ensurePageBundle()),
@@ -133,6 +137,7 @@ export function renderPage(graph: Partial<PrGraph> & { pr?: Partial<PrGraph["pr"
     changes: () => JSON.stringify(changes).replace(/</g, "\\u003c"),
   };
   return readFileSync(join(pageDir, "template.html"), "utf8")
+    .replace("<body>", start === "map" ? "<body>" : `<body data-start="${start}">`)
     .replace(/\/\*@inline:(elk|app|data|changes)\*\//g, (_, key: string) => replacements[key]())
     .replace(/<title>[^<]*<\/title>/, () => `<title>#${esc(graph.pr?.number)} · ${esc(graph.pr?.title)}</title>`);
 }

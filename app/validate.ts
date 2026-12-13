@@ -313,7 +313,7 @@ export function validateGraph(raw: unknown, work: WorkData | null = null): Valid
     if (!degree.has(n.id)) warnings.push(`context node ${n.id} has no edges`);
   }
   for (const n of graph.nodes.filter((x) => !childCount.has(x.id) && Array.isArray(x.concepts) && x.concepts.length === 0)) {
-    warnings.push(`node ${n.id} has no concept; Lanes puts it in an "Other" lane away from its connections`);
+    warnings.push(`node ${n.id} has no concept; no concept lens shows it`);
   }
   const unchangedShare = graph.nodes.filter((n) => n.status === "unchanged").length / graph.nodes.length;
   if (unchangedShare > 0.3) warnings.push(`unchanged nodes are ${(unchangedShare * 100).toFixed(0)}% of nodes; keep context to about a quarter`);

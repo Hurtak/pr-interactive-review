@@ -1,9 +1,10 @@
-/* The Pseudocode view's blocks, without the DOM: what the page shows at each detail level, from the whole PR down to the
- * changed code. One block for the whole PR (-2), then one per concept (-1), service (0), module (1) and file (2), and
- * at Code (3) the changed lines themselves, cut where each changed symbol begins and ends. Where the graph has no
- * pseudocode for a box, the boxes inside it stand in, down to a file's code. A file's code folds what a reviewer skips:
- * the head of a whole added or deleted file (license, comments, imports), import-only changes in a modified file, and
- * unchanged stretches; each fold counts the changed lines it hides.
+/* The Pseudocode view's blocks, without the DOM: what the page shows at each detail level, from the whole PR down to
+ * each file. One block for the whole PR (-2), then one per concept (-1), service (0), module (1) and file (2). Below
+ * them, at 3, the changed lines themselves, cut where each changed symbol begins and ends: no level of the view, but
+ * where it finds the code to show with a block. Where the graph has no pseudocode for a box, the boxes inside it stand
+ * in, down to a file's code. A file's code folds what a reviewer skips: the head of a whole added or deleted file
+ * (license, comments, imports), import-only changes in a modified file, and unchanged stretches; each fold counts the
+ * changed lines it hides.
  *
  *   const ps = createPseudocode(model, changes);
  *   ps.blocks(2, "all")      // PsBlock[] for Files, every concept
@@ -47,10 +48,12 @@ export interface PsBlock {
 }
 
 export interface Pseudocode {
-  /** The blocks at detail level L (-2 the whole PR … 3 Code) under a concept lens ("all" for none). */
+  /** The blocks at level L (-2 the whole PR … 2 Files; 3 the code by symbol) under a concept lens ("all" for none). */
   blocks: (level: number, concept: string) => PsBlock[];
   /** Changed services matching a concept, in concept order (user-facing first), then graph order. */
   roots: (concept: string) => ModelNode[];
+  /** A symbol's authored excerpt on its own, for the code shown with a block. */
+  excerpt: (symbol: ModelNode) => PsBlock | undefined;
 }
 
 /** Code rows per block; the rest folds into "⋯ N more lines", which opens the file's diff. */
@@ -267,8 +270,8 @@ export function createPseudocode(model: PrModel, changes: ChangeAnalysis | null)
     return [...(rows ? merged.map((g) => codeBlock(g.node, path, rowsAt(rows, g.idx))) : []), ...loose];
   }
 
-  /** A file at Code: every row its code block shows plus its symbols' ranges, cut where a symbol begins and ends, so
-   *  each changed symbol shows under its own label and the changed lines between symbols stay under the file's. */
+  /** A file's code at 3: every row its code block shows plus its symbols' ranges, cut where a symbol begins and ends,
+   *  so each changed symbol shows under its own label and the changed lines between symbols stay under the file's. */
   function fileCodeBySymbol(n: ModelNode, syms: ModelNode[]): PsBlock[] {
     const rows = fileRows(n.path);
     const shown = rows ? shownFileRows(n) : null;
@@ -424,5 +427,10 @@ export function createPseudocode(model: PrModel, changes: ChangeAnalysis | null)
     return out;
   }
 
-  return { blocks, roots };
+  function excerpt(symbol: ModelNode): PsBlock | undefined {
+    const path = fileOf(symbol)?.path;
+    if (!path || !symbol.code) return undefined;
+    return symbolBlocks([symbol], path)[0];
+  }
+  return { blocks, roots, excerpt };
 }

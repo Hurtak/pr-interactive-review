@@ -1,14 +1,7 @@
 // UI & layout TypeScript types for app/page/app.ts.
 import type { AnalyzedPattern, ConfigPair } from "../lib/change-types.ts";
 import type { Status } from "../pr-graph.ts";
-import type {
-  AggregatedEdge,
-  CleanEvidence,
-  ModelNode,
-  PRGApi,
-  StatusCounts,
-  ViewProjection,
-} from "./core.ts";
+import type { AggregatedEdge, PRGApi, ViewProjection } from "./core.ts";
 import type { AltMode, Mode, NavState } from "./nav.ts";
 
 export interface ElkPoint {
@@ -76,9 +69,6 @@ export interface Rect {
 
 export interface LayoutRect extends Rect {
   depth?: number;
-  mode?: "box" | "port" | "chip" | "pip" | "more";
-  col?: number;
-  guest?: boolean;
 }
 
 export interface CubicSeg {
@@ -126,8 +116,8 @@ export interface CachedView extends ViewProjection {
   emap: Map<string, AggregatedEdge>;
 }
 
+/** What a Map layout depends on. */
 export interface LayoutQuery {
-  mode: Mode;
   level: number;
   concept: string;
   changedOnly: boolean;
@@ -138,143 +128,16 @@ export interface LayoutQuery {
 /** The page's state: what a link carries (app/page/nav.ts), and what it leaves out. */
 export interface AppState extends NavState {
   edgeSel: string | null;
-  playing: boolean;
   hover: string | null;
   hoverEdge: string | null;
 }
 
-export type Step =
-  | { type: "overview"; title: string; description?: string }
-  | { type: "highlight"; n: number; title: string; description: string; nodeIds: string[]; evidence: CleanEvidence[]; inferred: string | null }
-  | { type: "everything"; title: string; description?: string };
-
-export type HighlightStep = Extract<Step, { type: "highlight" }>;
-
 export interface CardDims {
-  variant: "std" | "lane" | "port" | "chip" | "pip" | "more";
+  variant: "std";
   w: number;
   h: number;
   big: boolean;
   sig: string;
-  home?: LaneDef | null;
-  inside?: number;
-  more?: MoreMarker;
-}
-
-export interface LaneDef {
-  key: string;
-  label: string;
-  description: string;
-  idx: number;
-  concept: boolean;
-}
-
-export interface LaneItem {
-  id: string;
-  node: ModelNode;
-  port: boolean;
-  lane: number;
-  ord: number;
-  inside?: number;
-}
-
-export interface LaneBaseLane {
-  def: LaneDef;
-  li: number;
-  cells: Map<number, string[]>;
-  rows: number;
-  counts: StatusCounts;
-  n: number;
-  related: number;
-}
-
-export interface LaneBase {
-  items: Map<string, LaneItem>;
-  list: LaneItem[];
-  edges: AggregatedEdge[];
-  back: Set<string>;
-  rank: Map<string, number>;
-  row: Map<string, number>;
-  pos: Map<string, number>;
-  cols: number;
-  lanes: LaneBaseLane[];
-}
-
-export interface MoreMarker {
-  id: string;
-  ids: string[];
-  lane: LaneDef;
-  col: number;
-}
-
-export interface ChannelBand {
-  lane: string;
-  type: "border" | "gap" | "bottom";
-  i: number;
-  y: number;
-  half: number;
-}
-
-export interface LaneEdgeRoute {
-  band: ChannelBand;
-  off: number;
-  y1: number;
-}
-
-export interface LaneEdge {
-  e: AggregatedEdge;
-  a: LaneItem;
-  b: LaneItem;
-  vis: boolean;
-  muted: boolean;
-  fa: number;
-  fb: number;
-  route: LaneEdgeRoute | null;
-}
-
-export interface LaneBand {
-  key: string;
-  def: LaneDef;
-  L: LaneBaseLane;
-  cells: Map<number, string[]>;
-  rows: number;
-  packed: boolean;
-  collapsed: boolean;
-  focused: boolean;
-  y: number;
-  h: number;
-  rel: number;
-  ctx: number;
-  guests: number;
-}
-
-export interface LaneGeometry {
-  lanes: LaneBand[];
-  rects: Map<string, LayoutRect>;
-  edges: LaneEdge[];
-  edgeById: Map<string, LaneEdge>;
-  width: number;
-  height: number;
-  colX: number[];
-  active: boolean[];
-  more: Map<string, MoreMarker>;
-  alias: Map<string, string>;
-  at: (id: string) => string;
-}
-
-export interface MapStepSets {
-  top: string[];
-  focus: Set<string>;
-  near: Set<string>;
-  focusEdges: Set<string>;
-  nearEdges: Set<string>;
-  frameFocus: Set<string>;
-  frameNear: Set<string>;
-}
-
-export interface LanesStepSets {
-  top: string[];
-  focus: Set<string>;
 }
 
 export interface LayoutBase {
@@ -300,23 +163,7 @@ export interface MapLayout extends LayoutBase {
   mode: "map";
   variant: number;
   fill: number;
-  lanes?: undefined;
-  lg?: undefined;
-  base?: undefined;
-  stepSets?: Map<number, MapStepSets>;
 }
-
-export interface LanesLayout extends LayoutBase {
-  mode: "lanes";
-  concept: string;
-  base: LaneBase;
-  lg: LaneGeometry;
-  lanes: LaneBand[];
-  fill?: undefined;
-  stepSets?: Map<number, LanesStepSets>;
-}
-
-export type AnyLayout = MapLayout | LanesLayout;
 
 export interface AnimCardState {
   x: number;
@@ -363,17 +210,6 @@ export interface SceneLabelEl extends SVGGElement {
   _state: LabelState;
 }
 
-export interface SceneLaneEl extends SVGGElement {
-  _bg: SVGRectElement;
-  _top: SVGPathElement;
-  _msg: SVGGElement;
-  _s?: AnimBoxState;
-}
-
-export interface LaneHeadEl extends HTMLDivElement {
-  _lane: LaneBand;
-}
-
 export interface DrawerEl extends HTMLElement {
   _render?: () => void;
   _toggle?: () => void;
@@ -381,12 +217,11 @@ export interface DrawerEl extends HTMLElement {
 }
 
 export interface Scene {
-  layout: AnyLayout | null;
+  layout: MapLayout | null;
   cards: Map<string, SceneCardEl>;
   frames: Map<string, SceneFrameEl>;
   edges: Map<string, SceneEdgeEl>;
   labels: Map<string, SceneLabelEl>;
-  lanes: Map<string, SceneLaneEl>;
 }
 
 export interface Camera {
@@ -424,23 +259,8 @@ export interface MapLabelItem {
   h: number;
 }
 
-export interface FocusTagItem {
-  id: string;
-  el: HTMLDivElement;
-  rect: LayoutRect;
-  frame: boolean;
-  w: number;
-  h: number;
-}
-
 export interface ColoredPattern extends AnalyzedPattern {
   color: string;
-}
-
-export interface PsAnchor {
-  id: string | null;
-  concept: string | null;
-  y: number;
 }
 
 export interface KpColors extends Record<Status, string> {

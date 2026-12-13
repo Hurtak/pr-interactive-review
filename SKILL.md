@@ -1,6 +1,6 @@
 ---
 name: pr-interactive-review
-description: Turn one GitHub pull request into a self-contained interactive HTML review with a change map, walkthrough and code evidence.
+description: Turn one GitHub pull request into a self-contained interactive HTML review with a change map, pseudocode and code evidence.
 disable-model-invocation: true
 argument-hint: "<PR URL or number> [output .html path]"
 ---
@@ -114,9 +114,9 @@ node SKILL/app/check.ts <output.html> --shots W/shots
 
 On macOS 26 or later, if `CODEX_SANDBOX=seatbelt`, request per-command approval to run this check outside the sandbox before the first attempt. Chrome aborts during startup even in headless mode. If approval is unavailable, report the browser check as pending and give the command to run in macOS Terminal.
 
-This loads the page in headless Chrome: every view at every detail level, dark mode, the filters, the tour on Map and Lanes with a walk through every step, the Concepts level of each view, the Pseudocode view at each of its levels with zooming by click and keys and, with a change analysis, Stack repeats, Patterns (with a diff open) and Migration. It fails on errors, on requests that leave the file, on views that draw nothing without saying why, and on a tour step whose boxes are not lit, not in view or under the Map's Overview minimap.
+This loads the page in headless Chrome: the Map at every detail level (the Concepts level included), in dark mode and with its filters; with a change analysis, Stack repeats, Patterns (with a diff open) and Migration; and Pseudocode at each of its levels, with stepping in by click and keys, Code beside, switching views, and links. It fails on errors, on requests that leave the file, on views that draw nothing without saying why, and on code rows that do not match the diff.
 
-Then open the screenshots in `W/shots`: `map-default`, `map-dark`, `lanes-fit` (the whole Lanes board), `map-concepts`, `lanes-concepts`, and the tour's `map-tour`, `map-tour-step1`, `lanes-tour-step1` and `map-tour-concepts`, plus `patterns`, `map-stacked-files`, `map-stacked-tour` and `migration` when the page has them, and the Pseudocode levels `pseudo-pr` through `pseudo-code`. Check that labels read cleanly, the boxes sit where the architecture says they should, and the first highlight frames the boxes it describes in both Map and Lanes. In Pseudocode, check that each level reads as code at its own grain, from the whole PR down to the changed lines. When something is off, fix the graph (see [Labels and kinds](#labels-and-kinds) and [Edges and evidence](#edges-and-evidence)) and rebuild.
+Then open the screenshots in `W/shots`: `map-default`, `map-dark` and `map-concepts`, plus `patterns`, `map-stacked-files` and `migration` when the page has them, the Pseudocode levels `pseudo-pr` through `pseudo-files`, and `beside-pr`, `beside-concepts` and `beside-modules` (Code beside). Check that labels read cleanly and the boxes sit where the architecture says they should. In Pseudocode, check that each level reads as code at its own grain, from the whole PR down to each file; in `beside-pr`, that each highlight shows the lines that prove it. When something is off, fix the graph (see [Labels and kinds](#labels-and-kinds) and [Edges and evidence](#edges-and-evidence)) and rebuild.
 
 Done when every run is clean and the screenshots look right.
 
@@ -151,7 +151,7 @@ The detail slider shows levels 0 → 3. At level `L`, a renderer shows every nod
 
 ### Labels and kinds
 
-Map wraps labels onto two lines. Lanes shows service and module labels on one line and cuts them after about 20 characters, so put the distinguishing word first. Use the names people use in the project's README, docs or code.
+Map wraps labels onto two lines and cuts a label that still does not fit, so put the distinguishing word first. Use the names people use in the project's README, docs or code.
 
 A node's `kind` picks its icon and wording in the page; placement comes from the hierarchy and the edges. A file's kind (`file`, `test-file`, `config`, `doc`) also decides whether it is runtime code in the page's reachability and scope tags; a `file` whose path is a tooling dotfile (`.prettierrc.mjs`), a build config (`vite.config.ts`, `tsconfig.json`), a manifest, a Dockerfile or a Makefile counts as config either way.
 
@@ -164,7 +164,7 @@ A node's `kind` picks its icon and wording in the page; placement comes from the
 
 ### Edges and evidence
 
-Draw each edge between the finest nodes that make it true (symbol → symbol, symbol → table, function → queue). Renderers lift edges to coarser levels automatically, so do not repeat an edge at several levels. An edge between a node and its own ancestor is never drawn, so the validator rejects it. An edge that ends on a container (say, a pipeline that `deploys` a whole service) is drawn in Lanes as a dashed "group" box standing in for that container; keep those for relationships that really are with the whole thing. Cross-service edges (`http`, `queue`, `db-*`) matter most; include in-process `calls`/`renders`/`imports` only where they explain the change. Tests: one `tests` edge from a test file or test node to its main subject is enough.
+Draw each edge between the finest nodes that make it true (symbol → symbol, symbol → table, function → queue). Renderers lift edges to coarser levels automatically, so do not repeat an edge at several levels. An edge between a node and its own ancestor is never drawn, so the validator rejects it. An edge that ends on a container (say, a pipeline that `deploys` a whole service) is drawn to the whole container; keep those for relationships that really are with the whole thing. Cross-service edges (`http`, `queue`, `db-*`) matter most; include in-process `calls`/`renders`/`imports` only where they explain the change. Tests: one `tests` edge from a test file or test node to its main subject is enough.
 
 Every edge carries evidence: the line where the connection happens, such as the call, the `fetch` URL, the queue URL env var, the SQL table name, or the workflow step. Use `side: "base"` for a connection the PR removes. For an `http` or `queue` edge, cite the sending side; add the receiving side's route or consumer when it is in the repo.
 
@@ -178,7 +178,7 @@ Layout follows the edges: a box with no path to its neighbours drifts away from 
 
 Large refactors and migrations repeat one edit across many files. The page then draws too many boxes for what is really a few changes. The build always analyses the diff (`app/lib/changes.ts`) and embeds the result: every changed line is tagged with the pattern that explains it, an **auto-detected repeat** (a line shape found in 3+ files), punctuation, or **one-off code** that appears in no other file. The page uses it in four places:
 
-- **Patterns** mode (when the PR has a named pattern or a deleted config with its replacement): one card per pattern with a sample of the edit and its instances, and deleted configs beside their replacements. Any file opens its diff with pattern lines muted and one-off lines highlighted.
+- **Patterns** mode (when the PR has a named pattern or a deleted config with its replacement): one card per pattern with a sample of the edit and its instances, and deleted configs beside their replacements. Any file opens its diff with the one-off lines shown and the repeated ones folded; a repeated line names its pattern.
 - **Stack repeats** on the Map: files with at most 3 one-off lines collapse into one stacked box per pattern or file name, under "Repeated changes", and their connections merge.
 - **Migration** mode, with `migration`: old tool → package → new mechanism as flows, and the files that still use an old tool at the head commit.
 
@@ -196,7 +196,9 @@ The analysis tags and counts every changed line, but the page embeds at most 100
 
 ### Pseudocode
 
-The Pseudocode view shows the PR as a diff of pseudocode, and its Detail slider zooms it: **PR** (one block for the whole PR, with a scope strip of changed areas and a notice when no existing runtime paths changed) → **Concepts** → **Services** → **Modules** → **Files** → **Code**. At **Services** and **Modules**, each block's header carries its status, parent service (for modules), line counts, and graph-derived caller or scope tags (such as `new library · no runtime callers` or `tests & config only`); **Files** and **Code** show the path and first changed line. At **Code** the page shows real code, numbered from the diff: a file's changed lines, cut where its symbols begin and end, so each changed symbol's `code` excerpt shows under the symbol's label and the changes between symbols under the file's. Where a box has no pseudocode, the boxes inside it stand in, down to a file's code; a box with nothing inside it (an external package, a database) keeps its pseudocode at every deeper level. Pseudocode on an unchanged box is ignored. Generated files such as lockfiles show no code. A file's code folds its import changes when it has others, and an added or deleted file's head (license, comments, imports); each fold says how many changed lines it holds and opens the file's diff.
+The Pseudocode view shows the PR as a diff of pseudocode, read by scrolling down through its levels: **PR** (one block for the whole PR, with a scope strip of changed areas and a notice when no existing runtime paths changed) → **Concepts** → **Services** → **Modules** → **Files**. The Detail slider follows the scroll and jumps between levels; clicking a block jumps to its parts one level down. At **Services** and **Modules**, each block's heading carries its parent service (for modules), line counts, and graph-derived caller or scope tags (such as `new library · no runtime callers` or `tests & config only`); **Files** show the path and first changed line, and a file without pseudocode shows its real code there, numbered from the diff. Where a box has no pseudocode, the boxes inside it stand in, down to a file's code; a box with nothing inside it (an external package, a database) keeps its pseudocode at every deeper level. Pseudocode on an unchanged box is ignored. Generated files such as lockfiles show no code. A file's code folds its import changes when it has others, and an added or deleted file's head (license, comments, imports); each fold says how many changed lines it holds and opens the file's diff.
+
+**Code beside**, a switch over the reader, keeps each block's pseudocode next to its code: at **PR** each highlight with its story and the lines it cites, below that the `code` excerpts of the symbols in the block's scope, or a file's numbered diff when none has one. Without it, **See actual code** under a block shows the same code on demand.
 
 Each line starts with `+` (behaviour the PR adds), `-` (behaviour it removes) or a space (context), as in a unified diff; indent with spaces after the marker. A blank line is a single space, and tabs are not allowed.
 
@@ -226,7 +228,7 @@ For a PR that adds a standalone library or scaffolding with no production caller
 - A repeated mechanical edit is one representative `-`/`+` pair, not a line per file.
 - Put no commentary, explanations or file names as labels in the lines, except brief scope/wiring headers like `+new library <name> (no runtime callers yet)` or ` <service> runtime: unchanged` needed to make reachability clear. Paths that are code, such as an import specifier or a runtime path, stay.
 - Each level states the change at its own grain: the PR's block names the flows (or standalone additions and whether runtime paths changed), a module's block its functions and their conditions. Do not repeat a coarser block line for line.
-- Length: `pr.pseudocode` 5–15 lines (at most 24) of at most 80 characters; every other block 3–12 lines (at most 16) of at most 64 characters, since the page sets those blocks two abreast. The marker counts toward the width. A longer line wraps under its own indent.
+- Length: `pr.pseudocode` 5–15 lines (at most 24) of at most 80 characters; every other block 3–12 lines (at most 16) of at most 64 characters, since Code beside sets those blocks next to their code. The marker counts toward the width. A longer line wraps under its own indent.
 
 Where to write it:
 
@@ -240,7 +242,7 @@ The validator checks every block's shape and warns about concepts and changed se
 
 ### Highlights
 
-Order the story the way the change flows: the user-facing or entry-point change first, then the path the data or request takes through the system, then infra and deployment, then tests. Each step points at the boxes it is about and cites at least one line that shows its claim.
+Pseudocode's **PR** level shows the highlights, in this order, each with the lines it cites (beside the whole PR's pseudocode with Code beside, under **See actual code** without). Order the story the way the change flows: the user-facing or entry-point change first, then the path the data or request takes through the system, then infra and deployment, then tests. Each step points at the boxes it is about and cites at least one line that shows its claim.
 
 ### Concepts
 
@@ -248,7 +250,7 @@ Concepts are lenses for the concept selector. Use only those that apply to the P
 
 `ui`, `frontend` (client logic, state), `api` (HTTP endpoints and contracts), `backend` (server logic), `communication` (cross-service calls, queues, events), `auth`, `database`, `observability`, `infra` (Terraform, CI/CD, deployment, env config), `tests`, `docs`.
 
-`all` is reserved: the page adds it. Add at most two custom concepts (for example `feeds`, `ocr`), and only when one names the PR's domain better than any standard concept; place it where it fits in that order. Tag a node with the concepts of the node itself; a renderer treats a container as matching when any descendant matches. Give every leaf box at least one concept, external systems included: Lanes places a box by its first concept, and puts boxes without one in an "Other" lane away from their connections.
+`all` is reserved: the page adds it. Add at most two custom concepts (for example `feeds`, `ocr`), and only when one names the PR's domain better than any standard concept; place it where it fits in that order. Tag a node with the concepts of the node itself; a renderer treats a container as matching when any descendant matches. Give every leaf box at least one concept, external systems included: no concept lens shows a box without one, and at the Concepts level a service or external system without one sits in "Other".
 
 ### Secrets
 
