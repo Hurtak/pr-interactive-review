@@ -8848,8 +8848,8 @@ module.exports = browser_default;
 	var clamp$3 = (x, a, b) => Math.max(a, Math.min(b, x));
 	/** The view a link asks for, and whether with the code beside: the retired reading views (v=walk, v=pinned, and
 	*  v=scroll from before them unless its read=pseudo) are Pseudocode with the code beside it. */
-	function viewOf(p) {
-		const v = p.get("v") ?? "";
+	function viewOf(p, startView) {
+		const v = p.get("v") ?? startView;
 		if (v === "walk" || v === "pinned" || v === "scroll" && p.get("read") !== "pseudo") return {
 			view: "pseudo",
 			beside: true
@@ -8863,7 +8863,7 @@ module.exports = browser_default;
 	*  `fallbackLevel` (clamped to the view's range), or null. */
 	function readHash(hash, ctx, fallbackLevel = null) {
 		const p = new URLSearchParams(hash.replace(/^#/, ""));
-		const { view: v, beside } = viewOf(p);
+		const { view: v, beside } = viewOf(p, ctx.startView ?? "map");
 		const mode = ctx.modes.includes(v) ? v : "map";
 		const R = levelRange$1(mode, ctx);
 		const d = p.get("d") ?? "";
@@ -8873,11 +8873,12 @@ module.exports = browser_default;
 		const level = asked !== null && asked >= R.min && asked <= R.max ? asked : p.get("z") === "concepts" ? ctx.minLevel : fallbackLevel === null ? null : clamp$3(fallbackLevel, R.min, R.max);
 		const c = p.get("c");
 		const s = p.get("s");
-		const at = Number(p.get("at"));
+		const block = p.get("at")?.trim();
+		const at = block ? Number(block) : null;
 		return {
 			mode,
 			level,
-			at: mode === "pseudo" && !retired && Number.isSafeInteger(at) && at > 0 ? at : 0,
+			at: mode === "pseudo" && !retired && at !== null && Number.isSafeInteger(at) && at >= 0 ? at : null,
 			beside: beside && ctx.modes.includes("pseudo"),
 			concept: c && ctx.hasConcept(c) ? c : "all",
 			selected: s && ctx.hasNode(s) ? s : null,
@@ -8895,7 +8896,7 @@ module.exports = browser_default;
 		};
 		set("v", state.mode);
 		set("d", state.level);
-		set("at", state.mode === "pseudo" && state.at ? state.at : null);
+		set("at", state.mode === "pseudo" ? state.at : null);
 		set("beside", state.beside ? 1 : null);
 		set("c", state.concept);
 		set("s", state.selected);
@@ -10483,15 +10484,16 @@ module.exports = browser_default;
 	var levelLabel = (L, mode = S.mode) => mode === "pseudo" ? PS_LEVELS.find((l) => l.level === L) || PS_LEVELS[0] : P.levelInfo(L);
 	var NAV = {
 		modes: MODES,
+		startView: document.body.dataset.start,
 		minLevel: model.minLevel,
 		maxLevel: model.maxLevel,
 		hasConcept: (id) => model.conceptById.has(id),
 		hasNode: (id) => model.nodes.has(id),
 		hasStacks: model.stacks.length > 0
 	};
-	var startView = document.body.dataset.start || "";
+	var initialNav = readHash(location.hash, NAV);
 	var S = {
-		...readHash(location.hash || (startView ? `v=${encodeURIComponent(startView)}` : ""), NAV),
+		...initialNav,
 		edgeSel: null,
 		hover: null,
 		hoverEdge: null
@@ -13012,7 +13014,7 @@ module.exports = browser_default;
 		stopCam();
 		hideTip();
 		S.mode = nextMode;
-		if (nextMode !== "pseudo") S.at = 0;
+		if (nextMode !== "pseudo") S.at = null;
 		else if (from !== "pseudo" && !hashHeld) {
 			S.level = S.concept === "all" ? -2 : -1;
 			S.at = 0;
@@ -13046,6 +13048,7 @@ module.exports = browser_default;
 	*  writing the link, and the link is written once at the end, normalized (v=pinned becomes v=pseudo&beside=1). */
 	function onHashChange() {
 		const to = readHash(location.hash, NAV);
+		const linkLevel = to.level;
 		if (to.level === null) {
 			const R = levelRange(to.mode);
 			to.level = to.mode === "pseudo" ? R.min : clamp(S.level ?? R.min, R.min, R.max);
@@ -13073,12 +13076,13 @@ module.exports = browser_default;
 				setKnobAngle(dialAngle, false);
 				updateDial();
 				setMode(to.mode);
-				return;
+			} else {
+				if (ch.concept) setConcept(to.concept);
+				if (S.mode === "pseudo" && (ch.level || ch.at || ch.concept || ch.beside)) reader.show(to.concept, to.level, S.beside, to.at ?? 0);
+				else if (ch.level) setLevel(to.level);
+				if (ch.selected) select(to.selected, { center: S.mode !== "pseudo" });
 			}
-			if (ch.concept) setConcept(to.concept);
-			if (S.mode === "pseudo" && (ch.level || ch.at || ch.concept || ch.beside)) reader.show(to.concept, to.level, S.beside, to.at);
-			else if (ch.level) setLevel(to.level);
-			if (ch.selected) select(to.selected, { center: true });
+			if (to.mode === "pseudo" && to.selected && to.at === null) reader.reveal(to.selected, linkLevel ?? void 0);
 		} finally {
 			hashHeld--;
 			writeHash();
@@ -13340,7 +13344,7 @@ module.exports = browser_default;
 		if (want === "reader") {
 			if (altKind !== "reader") altBox.className = "alt alt-reader";
 			altKind = want;
-			reader.show(S.concept, S.level ?? -2, S.beside, S.at);
+			reader.show(S.concept, S.level ?? -2, S.beside, S.at ?? 0);
 			return;
 		}
 		if (want !== altKind) {
@@ -13406,7 +13410,7 @@ module.exports = browser_default;
 		if (S.beside === on) return;
 		S.beside = on;
 		writeHash();
-		if (S.mode === "pseudo") reader.show(S.concept, S.level ?? -2, S.beside, S.at);
+		if (S.mode === "pseudo") reader.show(S.concept, S.level ?? -2, S.beside, S.at ?? 0);
 	}
 	var psBlocks = PS.blocks;
 	var psRoots = PS.roots;
@@ -13810,7 +13814,6 @@ module.exports = browser_default;
 		renderZoomButtons();
 		dock.restore();
 		dock.wire();
-		const linkLevel = S.level;
 		updateModeChrome();
 		renderDetail();
 		renderDial();
@@ -13833,7 +13836,7 @@ module.exports = browser_default;
 		}
 		if (isAlt()) {
 			if (S.level === null) S.level = Math.min(1, model.maxLevel);
-			if (S.mode === "pseudo" && S.selected && !S.at) reader.reveal(S.selected, linkLevel ?? void 0);
+			if (S.mode === "pseudo" && S.selected && initialNav.at === null) reader.reveal(S.selected, initialNav.level ?? void 0);
 			updateDetail();
 			dialAngle = conceptIndex(S.concept) * 360 / model.concepts.length;
 			setKnobAngle(dialAngle, false);

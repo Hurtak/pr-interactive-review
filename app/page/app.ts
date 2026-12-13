@@ -236,15 +236,15 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
   // when its link names none (body[data-start]).
   const NAV: NavContext = {
     modes: MODES,
+    startView: document.body.dataset.start,
     minLevel: model.minLevel,
     maxLevel: model.maxLevel,
     hasConcept: (id) => model.conceptById.has(id),
     hasNode: (id) => model.nodes.has(id),
     hasStacks: model.stacks.length > 0,
   };
-  const startView = document.body.dataset.start || "";
-  const initialHash = location.hash || (startView ? `v=${encodeURIComponent(startView)}` : "");
-  const S: AppState = { ...readHash(initialHash, NAV), edgeSel: null, hover: null, hoverEdge: null };
+  const initialNav = readHash(location.hash, NAV);
+  const S: AppState = { ...initialNav, edgeSel: null, hover: null, hoverEdge: null };
   const navState = (): NavState => ({
     mode: S.mode,
     at: S.at,
@@ -2557,7 +2557,7 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
     stopCam();
     hideTip();
     S.mode = nextMode;
-    if (nextMode !== "pseudo") S.at = 0;
+    if (nextMode !== "pseudo") S.at = null;
     else if (from !== "pseudo" && !hashHeld) {
       S.level = S.concept === "all" ? -2 : -1;
       S.at = 0;
@@ -2593,6 +2593,7 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
    *  writing the link, and the link is written once at the end, normalized (v=pinned becomes v=pseudo&beside=1). */
   function onHashChange(): void {
     const to = readHash(location.hash, NAV);
+    const linkLevel = to.level;
     if (to.level === null) {
       const R = levelRange(to.mode);
       to.level = to.mode === "pseudo" ? R.min : clamp(S.level ?? R.min, R.min, R.max);
@@ -2615,12 +2616,13 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
         setKnobAngle(dialAngle, false);
         updateDial();
         setMode(to.mode);
-        return;
+      } else {
+        if (ch.concept) setConcept(to.concept);
+        if (S.mode === "pseudo" && (ch.level || ch.at || ch.concept || ch.beside)) reader.show(to.concept, to.level, S.beside, to.at ?? 0);
+        else if (ch.level) setLevel(to.level);
+        if (ch.selected) select(to.selected, { center: S.mode !== "pseudo" });
       }
-      if (ch.concept) setConcept(to.concept);
-      if (S.mode === "pseudo" && (ch.level || ch.at || ch.concept || ch.beside)) reader.show(to.concept, to.level, S.beside, to.at);
-      else if (ch.level) setLevel(to.level);
-      if (ch.selected) select(to.selected, { center: true });
+      if (to.mode === "pseudo" && to.selected && to.at === null) reader.reveal(to.selected, linkLevel ?? undefined);
     } finally {
       hashHeld--;
       writeHash();
@@ -2892,7 +2894,7 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
     if (want === "reader") {
       if (altKind !== "reader") altBox.className = "alt alt-reader";
       altKind = want;
-      reader.show(S.concept, S.level ?? -2, S.beside, S.at);
+      reader.show(S.concept, S.level ?? -2, S.beside, S.at ?? 0);
       return;
     }
     if (want !== altKind) {
@@ -2957,7 +2959,7 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
     if (S.beside === on) return;
     S.beside = on;
     writeHash();
-    if (S.mode === "pseudo") reader.show(S.concept, S.level ?? -2, S.beside, S.at);
+    if (S.mode === "pseudo") reader.show(S.concept, S.level ?? -2, S.beside, S.at ?? 0);
   }
   const psBlocks = PS.blocks;
   const psRoots = PS.roots;
@@ -3362,7 +3364,6 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
     renderZoomButtons();
     dock.restore();
     dock.wire();
-    const linkLevel = S.level; // the link's level, before Pseudocode reports where it opened
     updateModeChrome();
     renderDetail();
     renderDial();
@@ -3387,7 +3388,7 @@ const MODE_BY_KEY: Record<string, Mode> = Object.fromEntries(MODES.map((m) => [M
       // Opened on a view drawn over the stage: no scene until the Map is chosen. Pseudocode has opened at the link's
       // level (the whole PR without one); a link that selects a box but names no block scrolls to the box's block.
       if (S.level === null) S.level = Math.min(1, model.maxLevel);
-      if (S.mode === "pseudo" && S.selected && !S.at) reader.reveal(S.selected, linkLevel ?? undefined);
+      if (S.mode === "pseudo" && S.selected && initialNav.at === null) reader.reveal(S.selected, initialNav.level ?? undefined);
       updateDetail();
       dialAngle = (conceptIndex(S.concept) * 360) / model.concepts.length;
       setKnobAngle(dialAngle, false);

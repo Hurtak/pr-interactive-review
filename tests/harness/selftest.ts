@@ -35,7 +35,7 @@ import { analyzeChanges } from "../../app/lib/changes.ts";
 import { compilePatterns, lineClass, redactDiffLine, unitOf } from "../../app/lib/change-rules.ts";
 import { chromePreflight, openChromeOrExit } from "../../app/lib/browser.ts";
 import { checkReview, planRuns, runLine } from "../../app/check.ts";
-import { readPage } from "../../app/lib/inline.ts";
+import { readPage, renderPage } from "../../app/lib/inline.ts";
 import { createModel } from "../../app/page/core.ts";
 import { camShowsAll, MAP_READ_K, mapHomeTarget, type MapFrame } from "../../app/page/framing.ts";
 import { overlapArea } from "../../app/page/geometry.ts";
@@ -370,7 +370,7 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   };
   const st = readHash("#v=map&d=1&c=backend&s=svc:a&changed=1&hide=1&stack=1", ctx);
   expect(
-    isDeepStrictEqual(st, { mode: "map", level: 1, at: 0, beside: false, concept: "backend", selected: "svc:a", changedOnly: true, hideOthers: true, stacked: false }),
+    isDeepStrictEqual(st, { mode: "map", level: 1, at: null, beside: false, concept: "backend", selected: "svc:a", changedOnly: true, hideOthers: true, stacked: false }),
     "a link's keys are read together; stack needs stacks",
   );
   expect(
@@ -381,6 +381,13 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   expect(legacy.mode === "map" && legacy.level === -1 && readHash("v=lanes&d=1", ctx).mode === "map", "old Tour and Lanes links open the Map; z=concepts is the Concepts level");
   const bad = readHash("v=patterns&d=7&c=nope&s=gone", ctx, 5);
   expect(bad.mode === "map" && bad.level === 2 && bad.concept === "all" && bad.selected === null, "an unknown view, concept or box is dropped; a bad level falls back within range");
+  const startsInPseudo = { ...ctx, startView: "pseudo" };
+  const partial = readHash("#c=backend&s=svc:a", startsInPseudo);
+  expect(
+    partial.mode === "pseudo" && partial.concept === "backend" && partial.selected === "svc:a" &&
+      readHash("v=map&c=backend", startsInPseudo).mode === "map" && readHash("v=tour", startsInPseudo).mode === "map",
+    "the configured opening view fills a missing view and keeps the link's other settings",
+  );
   expect(readHash("v=pseudo&d=-2", ctx).level === -2 && readHash("v=map&d=-2", ctx).level === null && readHash("v=map&d=", ctx).level === null, "detail levels are checked against each view's range");
   expect(
     isDeepStrictEqual(altModes({ pr: { pseudocode: "+x" } }, null), ["pseudo"]) && altModes({ pr: {} }, null).length === 0,
@@ -393,11 +400,19 @@ expect(notes?.additions === 3 && notes.countedFromDiff, "a file GitHub lists as 
   );
   const retired = readHash("v=pseudo&at=4&d=3", ctx);
   expect(
-    retired.mode === "pseudo" && retired.level === 2 && retired.at === 0 && readHash("v=pseudo&d=4", ctx).level === null && readHash("v=map&d=3", { ...ctx, maxLevel: 3 }).level === 3,
-    "a link to Pseudocode's retired Code level opens Files at its first block; the Map's d=3 is its own",
+    retired.mode === "pseudo" && retired.level === 2 && retired.at === null && readHash("v=pseudo&d=4", ctx).level === null && readHash("v=map&d=3", { ...ctx, maxLevel: 3 }).level === 3,
+    "a link to Pseudocode's retired Code level opens Files and discards the old block index",
+  );
+  const selectionOnly = readHash("v=pseudo&d=2&s=svc:a", ctx);
+  const firstBlock = { ...selectionOnly, at: 0 };
+  const firstBlockHash = writeHash(firstBlock);
+  expect(
+    selectionOnly.at === null && new URLSearchParams(firstBlockHash).get("at") === "0" && isDeepStrictEqual(readHash(firstBlockHash, ctx), firstBlock),
+    "the first Pseudocode block round-trips separately from a link with only a selection",
   );
   expect(
-    readHash("v=pseudo&at=-1", ctx).at === 0 && readHash("v=map&at=2", ctx).at === 0 && !new URLSearchParams(writeHash({ ...st, at: 2 })).has("at"),
+    readHash("v=pseudo&at=-1", ctx).at === null && readHash("v=pseudo&at=", ctx).at === null &&
+      readHash("v=map&at=2", ctx).at === null && !new URLSearchParams(writeHash({ ...st, at: 2 })).has("at"),
     "a block is read and written only for Pseudocode, and never below 0",
   );
   expect(
@@ -761,6 +776,17 @@ if (checkCode || checkUnwiredDom) {
         `the view menu lists the Map and Pseudocode, and none of the retired views (${views.join(", ")})`,
       );
       const link = () => new URLSearchParams(new URL(page.url()).hash.slice(1));
+      const laterFile = page.locator('.gs-pass[data-pass="2"] .gs-item[data-psn]').last();
+      const selectedFile = await laterFile.getAttribute("data-psn");
+      await laterFile.locator("[data-gs-inspect]").click();
+      await page.locator('.gs-bar [data-gs-pass="4"]').click();
+      const savedFirstBlock = link().get("at");
+      await page.reload();
+      await page.waitForFunction(() => document.body.dataset.ready === "1");
+      expect(
+        Number(await laterFile.getAttribute("data-stop")) > 0 && savedFirstBlock === "0" && link().get("at") === "0" && link().get("s") === selectedFile,
+        "reopening a link keeps the first Files block and the later file's selection",
+      );
       await at("v=pseudo");
       const beside = page.locator(".gs-bar [data-gs-beside]");
       expect((await beside.getAttribute("aria-checked")) === "false" && !(await page.locator(".gs-beside").count()), "Pseudocode opens in one column, Code beside off");
@@ -845,6 +871,15 @@ if (checkCode || checkUnwiredDom) {
       expect(
         light.theme === "light" && light.inked && dark.theme === "dark" && dark.inked && dark.bg !== light.bg && pressed === "true" && kept === "dark" && forgot[0] === "light" && forgot[1] === null,
         `level dividers follow the theme, and the header's button switches it and keeps the choice (${JSON.stringify({ light, dark, pressed, kept, forgot })})`,
+      );
+      const startPage = join(work, "code-start.html");
+      const startConcept = codeGraph.concepts[0].id;
+      writeFileSync(startPage, renderPage(codeGraph, analyzeChanges(codeGraph, codeWork).data, "pseudo"));
+      await page.goto(`${pathToFileURL(startPage).href}#c=${encodeURIComponent(startConcept)}`);
+      await page.waitForFunction(() => document.body.dataset.ready === "1");
+      expect(
+        (await page.locator("body").getAttribute("data-mode")) === "pseudo" && link().get("c") === startConcept,
+        "a partial link opens in the configured start view with its concept filter",
       );
     }
     if (checkUnwiredDom) {

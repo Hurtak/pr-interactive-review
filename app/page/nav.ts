@@ -28,8 +28,8 @@ export interface NavState {
   mode: Mode;
   /** Null before the first layout picks a level (a link without one). */
   level: number | null;
-  /** Pseudocode: the block within the current detail level (0 elsewhere). */
-  at: number;
+  /** Pseudocode: the block within the current detail level, or null when no block is given. */
+  at: number | null;
   /** Pseudocode: each block's code beside its pseudocode. Kept while another view is open. */
   beside: boolean;
   concept: string;
@@ -42,6 +42,8 @@ export interface NavState {
 /** What links are checked against: the views the data offers and the ids it has. */
 export interface NavContext {
   modes: readonly Mode[];
+  /** The configured opening view when the link has no v parameter. */
+  startView?: string;
   /** Concepts (-1) when the graph has concept boxes, else Services (0); and the graph's deepest level. */
   minLevel: number;
   maxLevel: number;
@@ -79,8 +81,8 @@ const clamp = (x: number, a: number, b: number): number => Math.max(a, Math.min(
 
 /** The view a link asks for, and whether with the code beside: the retired reading views (v=walk, v=pinned, and
  *  v=scroll from before them unless its read=pseudo) are Pseudocode with the code beside it. */
-function viewOf(p: URLSearchParams): { view: string; beside: boolean } {
-  const v = p.get("v") ?? "";
+function viewOf(p: URLSearchParams, startView: string): { view: string; beside: boolean } {
+  const v = p.get("v") ?? startView;
   if (v === "walk" || v === "pinned" || (v === "scroll" && p.get("read") !== "pseudo")) return { view: "pseudo", beside: true };
   return { view: v === "scroll" ? "pseudo" : v, beside: p.get("beside") === "1" };
 }
@@ -89,7 +91,7 @@ function viewOf(p: URLSearchParams): { view: string; beside: boolean } {
  *  `fallbackLevel` (clamped to the view's range), or null. */
 export function readHash(hash: string, ctx: NavContext, fallbackLevel: number | null = null): NavState {
   const p = new URLSearchParams(hash.replace(/^#/, ""));
-  const { view: v, beside } = viewOf(p);
+  const { view: v, beside } = viewOf(p, ctx.startView ?? "map");
   const mode: Mode = (ctx.modes as readonly string[]).includes(v) ? (v as Mode) : "map";
   const R = levelRange(mode, ctx);
   const d = p.get("d") ?? "";
@@ -100,11 +102,12 @@ export function readHash(hash: string, ctx: NavContext, fallbackLevel: number | 
     asked !== null && asked >= R.min && asked <= R.max ? asked : p.get("z") === "concepts" ? ctx.minLevel : fallbackLevel === null ? null : clamp(fallbackLevel, R.min, R.max);
   const c = p.get("c");
   const s = p.get("s");
-  const at = Number(p.get("at"));
+  const block = p.get("at")?.trim();
+  const at = block ? Number(block) : null;
   return {
     mode,
     level,
-    at: mode === "pseudo" && !retired && Number.isSafeInteger(at) && at > 0 ? at : 0,
+    at: mode === "pseudo" && !retired && at !== null && Number.isSafeInteger(at) && at >= 0 ? at : null,
     beside: beside && ctx.modes.includes("pseudo"),
     concept: c && ctx.hasConcept(c) ? c : "all",
     selected: s && ctx.hasNode(s) ? s : null,
@@ -123,7 +126,7 @@ export function writeHash(state: NavState, current = ""): string {
   };
   set("v", state.mode);
   set("d", state.level);
-  set("at", state.mode === "pseudo" && state.at ? state.at : null);
+  set("at", state.mode === "pseudo" ? state.at : null);
   set("beside", state.beside ? 1 : null);
   set("c", state.concept);
   set("s", state.selected);
